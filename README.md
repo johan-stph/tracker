@@ -17,16 +17,16 @@ Cargo normally puts the binaries in ~/.cargo/bin. Skip the second command if you
 
 ### Homebrew
 
-After the first successful release, the [private tap](https://docs.brew.sh/Taps) installs both prebuilt Apple Silicon binaries. The binaries use macOS SQLite. Git needs HTTPS access to this repository. Homebrew needs a token with read access to repository contents for the [private release asset](https://docs.github.com/en/rest/releases/assets#get-a-release-asset). The examples use your existing GitHub CLI login for one command at a time.
+The tap installs prebuilt Apple Silicon binaries for both tools. Use the full formula name to avoid a Homebrew name collision.
 
 ```sh
 # Skip the tap command if already tapped.
 brew tap johan-stph/tracker https://github.com/johan-stph/tracker.git
 brew update
-HOMEBREW_GITHUB_API_TOKEN="$(gh auth token)" brew install johan-stph/tracker/tracker
+brew install johan-stph/tracker/tracker
 ```
 
-For later versions use `HOMEBREW_GITHUB_API_TOKEN="$(gh auth token)" brew upgrade johan-stph/tracker/tracker`. If you installed the old HEAD build, uninstall that formula before switching. Without a published release or on other platforms use Cargo.
+For later versions use `brew upgrade johan-stph/tracker/tracker`. If you installed the old HEAD build, uninstall that formula before switching. On other platforms use Cargo.
 
 ### Codex skill
 
@@ -114,13 +114,20 @@ cargo test --workspace --locked
 
 ## Publish a release
 
-Set the workspace version in Cargo.toml, update Cargo.lock and commit both on main. For the first release the version is already 0.1.0. Push the workflow and version tag together from a clean checkout.
+Set the workspace version in Cargo.toml, update Cargo.lock and commit both on main. Push main first so GitHub sees the workflow before the tag push. Substitute the new version below.
 
 ```sh
-git tag -a v0.1.0 -m "Tracker 0.1.0"
-git push --atomic origin main refs/tags/v0.1.0
+git push origin main
+git tag -a v0.1.1 -m "Tracker 0.1.1"
+git push origin refs/tags/v0.1.1
 ```
 
 The Release workflow checks that the tag matches the CLI version and belongs to main. It tests and packages both executables on an Apple Silicon runner, creates a GitHub Release, verifies the downloaded archive against its SHA-256 file and updates Formula/tracker.rb on main using the [Contents API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents). The generated formula replaces the initial HEAD formula after the first publish. Edit release/tracker.rb.in for future changes. The workflow token needs contents write access and permission to update main. No additional repository secret is needed.
 
 After a successful run, use `git pull --ff-only` to pick up the formula commit. If the tap update fails after publication, correct the permissions and rerun the workflow. It reuses the existing assets. For local checks run `python3 -B -m unittest release.test_publish` and, on Apple Silicon, `bash release/package.sh`. Local packaging writes to target/dist without publishing.
+
+To retry an existing tag without moving it, dispatch the workflow from main. It checks out and builds the requested tag, including its release scripts.
+
+```sh
+gh workflow run release.yml --ref main -f tag=v0.1.1
+```

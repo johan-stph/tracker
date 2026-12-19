@@ -36,7 +36,7 @@ class ReleaseTest(unittest.TestCase):
 
     def api(self, path, *args):
         if path == "":
-            return {"private": True}
+            return {"private": False}
         if path.endswith("?ref=main"):
             return {"content": base64.b64encode(self.old.encode()), "sha": "abc"}
         if path == "/releases/tags/v0.1.0":
@@ -63,7 +63,8 @@ class ReleaseTest(unittest.TestCase):
     def test_create_then_retry(self):
         publish.publish()
         self.assertIn(self.checksum, self.old)
-        self.assertIn("releases/assets/123", self.old)
+        self.assertIn(f"https://github.com/{publish.REPO}/releases/download/v0.1.0/{self.archive.name}", self.old)
+        self.assertNotIn("Authorization", self.old)
         self.assertNotIn("cargo", self.old)
         self.run_cmd.return_value.returncode = 0
         publish.publish()

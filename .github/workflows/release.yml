@@ -1,5 +1,11 @@
 name: Release
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag (e.g. v0.1.1)
+        required: true
+        type: string
   push:
     tags: ['v*.*.*']
 
@@ -12,22 +18,28 @@ concurrency:
 
 jobs:
   release:
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
           fetch-depth: 0
       - name: Check release tag
         run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
           git merge-base --is-ancestor HEAD origin/main
-          test "$GITHUB_REF_NAME" = "v$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="tracker") | .version')"
+          test "$RELEASE_TAG" = "v$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="tracker") | .version')"
       - name: Check release logic
         run: python3 -B -m unittest release.test_publish
       - name: Test and package Apple Silicon binaries
         run: bash release/package.sh
-      - name: Publish assets and update the private tap
+      - name: Publish assets and update the Homebrew tap
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 release/publish.py
+        run: |
+          GITHUB_REF_NAME="$RELEASE_TAG" python3 release/publish.py

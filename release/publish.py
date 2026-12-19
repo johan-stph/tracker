@@ -20,21 +20,20 @@ def api(path, *args):
     return json.loads(gh("api", f"repos/{REPO}{path}", *args))
 
 
-def render(version, asset_id, digest):
+def render(version, digest):
     if not (re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
-            and type(asset_id) is int and asset_id > 0
             and re.fullmatch(r"[a-f0-9]{64}", digest)):
         raise ValueError("Invalid release metadata")
     template = Path(__file__).with_name("tracker.rb.in").read_text()
     return (template.replace("@VERSION@", version)
-            .replace("@ASSET_ID@", str(asset_id)).replace("@SHA256@", digest))
+            .replace("@SHA256@", digest))
 
 
 def publish():
     tag = os.environ["GITHUB_REF_NAME"]
     version = tag.removeprefix("v")
-    if os.environ["GITHUB_REPOSITORY"] != REPO or not api("")["private"]:
-        raise RuntimeError("Expected the private tracker repository")
+    if os.environ["GITHUB_REPOSITORY"] != REPO or api("")["private"]:
+        raise RuntimeError("Expected the public tracker repository")
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise ValueError("Expected a stable version tag")
 
@@ -57,7 +56,6 @@ def publish():
     release = api(f"/releases/tags/{tag}")
     if release["draft"] or release["prerelease"]:
         raise RuntimeError("Expected a published stable release")
-    asset = next(a for a in release["assets"] if a["name"] == name)
     with tempfile.TemporaryDirectory() as tmp:
         gh("release", "download", tag, "-R", REPO, "--dir", tmp,
            "--pattern", name, "--pattern", name + ".sha256")
@@ -67,7 +65,7 @@ def publish():
         if not exists and hashlib.sha256(archive.read_bytes()).hexdigest() != digest:
             raise RuntimeError("Published archive differs from the tested build")
 
-    formula = render(version, asset["id"], digest)
+    formula = render(version, digest)
     subprocess.run(["ruby", "-c"], input=formula, text=True, check=True)
     if formula == old:
         print("Tap is already current")
