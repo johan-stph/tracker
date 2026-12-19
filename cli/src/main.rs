@@ -145,7 +145,15 @@ fn run() -> Result<()> {
                 ["pending"] | ["pending", _] => s.pending(a.get(1).unwrap_or(&""))?,
                 ["approve" | "reject", _, ..] => s.review(&args[1..], a[0] == "approve")?,
                 ["findings"] | ["findings", _] => json!(s.findings(a.get(1).unwrap_or(&""))?),
-                ["start", id, tail @ ..] => {
+                ["start", args @ ..] => {
+                    let (assistant, id, tail) = match args {
+                        ["--assistant", name @ ("codex" | "claude"), id, tail @ ..] => {
+                            (*name, id, tail)
+                        }
+                        ["--assistant", ..] => bail!("expected --assistant codex|claude ID"),
+                        [id, tail @ ..] => ("codex", id, tail),
+                        [] => bail!("missing topic ID"),
+                    };
                     let dry = tail.last() == Some(&"--dry-run");
                     ensure!(tail.len() <= 1 + usize::from(dry), "quote the objective");
                     let objective = tail
@@ -160,7 +168,7 @@ fn run() -> Result<()> {
                     );
                     let exe = env::current_exe()?;
                     let prompt = format!(
-                        "{SKILL}\nUse the tracker binary at {}. Stay in workspace {w}, primary topic {id}. First run tracker -w {w} context {id} --json.\nUser objective: {objective}",
+                        "Tracker session instructions:\n{SKILL}\nUse the tracker binary at {}. Stay in workspace {w}, primary topic {id}. First run tracker -w {w} context {id} --json.\nUser objective: {objective}",
                         exe.display()
                     );
                     if dry {
@@ -168,15 +176,19 @@ fn run() -> Result<()> {
                     } else {
                         let mut paths = vec![exe.parent().unwrap().to_path_buf()];
                         paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-                        let status = Command::new("codex")
+                        let mut command = Command::new(assistant);
+                        command
                             .env("PATH", env::join_paths(paths)?)
                             .env("TRACKER_HOME", root.canonicalize()?)
-                            .env("TRACKER_WORKSPACE", &w)
-                            .arg("--")
+                            .env("TRACKER_WORKSPACE", &w);
+                        if assistant == "codex" {
+                            command.arg("--");
+                        }
+                        let status = command
                             .arg(prompt)
                             .status()
-                            .context("launching Codex")?;
-                        ensure!(status.success(), "Codex exited with {status}");
+                            .with_context(|| format!("launching {assistant}"))?;
+                        ensure!(status.success(), "{assistant} exited with {status}");
                         return Ok(());
                     }
                 }
