@@ -1,0 +1,22 @@
+tracker [-w NAME] [--json] COMMAND
+  Defaults to TRACKER_WORKSPACE or other. Data lives in TRACKER_HOME or ~/.tracker.
+
+  workspace list | workspace create NAME | workspace show
+  workspace add KIND VALUE [ANNOTATION]
+  workspace retire-item ITEM
+  list [--all]                          include retired topics
+  create TITLE [--parent ID]
+  track POINTER [TITLE]                 find or create by reference
+  search TEXT [--all-workspaces]        includes retired topics
+  show ID [--history]                   alias: context
+  add ID KIND VALUE [ANNOTATION]        note, ref, repo, account, file, handover
+  retire-item ID ITEM
+  link ID related|blocked-by TARGET
+  retire ID [REASON] | restore ID
+  findings [ID]                         print local directory
+  propose ID KIND VALUE [ANNOTATION]    also supports retire-item
+  pending [ID] | approve P... | reject P...
+  start ID [OBJECTIVE] [--dry-run]      launch Codex in current directory
+  backup NEW_DIRECTORY                  snapshot all workspaces
+  skill install                         install the embedded Codex skill
+  completions bash|zsh
