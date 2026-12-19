@@ -1,9 +1,9 @@
 [workspace]
-members = ["engine", "cli", "mcp"]
+members = ["engine", "cli", "mcp", "mac/bridge"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 publish = false
 

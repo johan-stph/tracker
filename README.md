@@ -2,6 +2,23 @@
 
 A local topic tracker for work that spans multiple repositories and short-lived Codex sessions. Keep the links, the reasoning behind them and a handover. Let the agent look up live external state when needed.
 
+## Native Mac app
+
+Build on macOS with Rust and the Swift command line tools. The desktop app links the Rust engine directly through a small C interface in `mac/bridge`. The bundled CLI is used only to launch interactive Codex sessions. It uses the same local database as the terminal CLI, normally in `~/.tracker`. The app adds inbox tables on first open and keeps existing topics intact.
+
+```sh
+./mac/build.sh
+open dist/Tracker.app
+```
+
+You can copy the entire app to Applications. This local build is ad hoc signed.
+
+- **Start session** (⌘↩) opens Codex in Terminal. Choose the project directory once per workspace and optionally give Codex an objective. Install the Codex CLI and sign in first. The app remembers the folder after handing off to Terminal.
+- **Quick capture** (⇧⌘I) saves a note or pasted message link. **Inbox** (⌘I) lets you file, archive, or promote an item. Starting from the inbox creates the topic before opening Terminal. If launch fails after promotion, retry from that topic.
+- Use ⇧⌘N for a workspace, ⌘N for a topic, ⌘F for search, and ⌘/ for more shortcuts. The first visit loads a workspace on a background actor. Subsequent switches use an in-memory cache. Tracker watches SQLite’s write-ahead log and checks the connection’s data version on notifications and app activation. External commits invalidate cached workspaces and refresh the current view after any open editor closes. ⌘R forces a refresh.
+- Use the Pending tab for proposal review. Context changes you make directly in the app take effect immediately. Open Connections to link topics.
+- Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with a simulated Codex executable. Run `cargo test --workspace --locked` for the Rust tests.
+
 ## Install
 
 ### Cargo
@@ -17,16 +34,19 @@ Cargo normally puts the binaries in ~/.cargo/bin. Skip the second command if you
 
 ### Homebrew
 
-The tap installs prebuilt Apple Silicon binaries for both tools. Use the full formula name to avoid a Homebrew name collision.
+For the native app, CLI and MCP server on Apple Silicon with macOS 15 or newer, use the desktop cask. The cask depends on the CLI formula and shares its local store.
 
 ```sh
 # Skip the tap command if already tapped.
 brew tap johan-stph/tracker https://github.com/johan-stph/tracker.git
 brew update
-brew install johan-stph/tracker/tracker
+brew install --cask johan-stph/tracker/tracker-desktop
+open -a Tracker
 ```
 
-For later versions use `brew upgrade johan-stph/tracker/tracker`. If you installed the old HEAD build, uninstall that formula before switching. On other platforms use Cargo.
+The desktop build is ad hoc signed and has not been notarized by Apple. macOS may block the first launch. To build from source instead, see the Mac instructions above.
+
+For just the CLI and MCP server run `brew install johan-stph/tracker/tracker` after tapping. If the formula is already installed, update it with `brew upgrade johan-stph/tracker/tracker`. Update the app with `brew upgrade --cask johan-stph/tracker/tracker-desktop`. On other platforms use Cargo.
 
 ### Codex skill
 
@@ -39,6 +59,27 @@ tracker skill install
 This writes to `$CODEX_HOME/skills/tracker/SKILL.md` or `~/.codex/skills/tracker/SKILL.md`. Repeated installs leave identical files alone. If the file differs, move it aside before reinstalling.
 
 For command completion run `source <(tracker completions zsh)` after compinit, or use bash in place of zsh.
+
+## Capture now, organize later
+
+Each workspace has an inbox. Save a stable message link and a short subject, or a note. Unfiled items stay out of topic context, workspace defaults and pending proposals. Tracker does not read or modify the mailbox.
+
+```sh
+tracker -w work inbox add ref 'https://mail.example/message/42' 'Pilot roster' --json
+tracker -w work inbox add note 'Check the training schedule' --json
+tracker -w work inbox --json
+```
+
+Use the returned entry ID. For example, promote entry 1 to a new topic, then start a session using the returned topic ID (shown here as 7).
+
+```sh
+tracker -w work inbox promote 1 'Berlin pilot' --json
+tracker -w work start 7 'Review the roster and identify missing approvals' --json
+```
+
+Use `inbox file 2 7` to attach entry 2 to existing active topic 7 instead. Filing and promotion are atomic. Use `inbox archive 2`, `inbox list --archived` and `inbox restore 2` to set an item aside and bring it back.
+
+For a mail rule or local shortcut, pass the link and subject as separate arguments. Repeating an exact reference in the same workspace returns the original entry with `created: false`, even after archival or filing. Its `topic` field identifies the destination if filed. Notes can repeat. Avoid credentials and private message bodies.
 
 ## Track a ticket from a terminal
 
@@ -118,16 +159,16 @@ Set the workspace version in Cargo.toml, update Cargo.lock and commit both on ma
 
 ```sh
 git push origin main
-git tag -a v0.1.1 -m "Tracker 0.1.1"
-git push origin refs/tags/v0.1.1
+git tag -a v0.2.0 -m "Tracker 0.2.0"
+git push origin refs/tags/v0.2.0
 ```
 
-The Release workflow checks that the tag matches the CLI version and belongs to main. It tests and packages both executables on an Apple Silicon runner, creates a GitHub Release, verifies the downloaded archive against its SHA-256 file and updates Formula/tracker.rb on main using the [Contents API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents). The generated formula replaces the initial HEAD formula after the first publish. Edit release/tracker.rb.in for future changes. The workflow token needs contents write access and permission to update main. No additional repository secret is needed.
+The Release workflow checks that the tag matches the CLI version and belongs to main. It tests and packages the CLI pair and native app on an Apple Silicon runner, creates a GitHub Release, verifies both downloaded archives against their SHA-256 files and updates Formula/tracker.rb and Casks/tracker-desktop.rb on main using the [Contents API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents). Edit the templates in release/ for future changes. The workflow token needs contents write access and permission to update main. No additional repository secret is needed.
 
-After a successful run, use `git pull --ff-only` to pick up the formula commit. If the tap update fails after publication, correct the permissions and rerun the workflow. It reuses the existing assets. For local checks run `python3 -B -m unittest release.test_publish` and, on Apple Silicon, `bash release/package.sh`. Local packaging writes to target/dist without publishing.
+After a successful run, use `git pull --ff-only` to pick up both tap commits. If the tap update fails after publication, correct the permissions and rerun the workflow. It reuses the existing assets. For local checks run `python3 -B -m unittest release.test_publish` and, on Apple Silicon, `bash release/package.sh`. Local packaging writes to target/dist without publishing.
 
 To retry an existing tag without moving it, dispatch the workflow from main. It checks out and builds the requested tag, including its release scripts.
 
 ```sh
-gh workflow run release.yml --ref main -f tag=v0.1.1
+gh workflow run release.yml --ref main -f tag=v0.2.0
 ```

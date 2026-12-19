@@ -1,0 +1,288 @@
+import Foundation
+
+struct TrackerFailure: LocalizedError {
+  let errorDescription: String?
+  init(_ detail: String) { errorDescription = detail }
+}
+
+struct Entry: Identifiable {
+  let id: Int
+  let kind, value, caption: String
+  let url: URL?
+  init(_ item: Record) {
+    id = item.id
+    value = item.value
+    caption = item.annotation
+    let parsed = URL(string: value)
+    let host = parsed?.host?.lowercased() ?? ""
+    url =
+      ["ref", "repo"].contains(item.kind)
+        && ["http", "https"].contains(parsed?.scheme?.lowercased()) && !host.isEmpty ? parsed : nil
+    if item.kind == "ref" && host.hasPrefix("outlook.") {
+      kind = "Outlook"
+    } else if item.kind == "ref" && host.hasSuffix(".slack.com") {
+      kind = "Slack"
+    } else if item.kind == "ref" && host.hasPrefix("teams.") {
+      kind = "Teams"
+    } else if item.kind == "ref" && parsed?.pathExtension.lowercased() == "xlsx" {
+      kind = "Excel"
+    } else {
+      kind =
+        ["ref": "Reference", "repo": "Repository", "retire-item": "Retire item"][item.kind]
+        ?? item.kind.capitalized
+    }
+  }
+}
+
+struct Record: Decodable {
+  let id: Int
+  let topic: Int?
+  let kind, value, annotation: String
+}
+struct Capture: Identifiable {
+  let entry: Entry
+  let archived: Bool
+  var id: Int { entry.id }
+}
+struct Topic: Identifiable, Decodable {
+  static let empty = Topic(
+    id: 0, parent: nil, title: "", handover: "", updated_at: "", revision: 0, retired_at: nil)
+  let id: Int
+  let parent: Int?
+  let title, handover, updated_at: String
+  let revision: Int
+  let retired_at: String?
+  var retired: Bool { retired_at != nil }
+  var age = ""
+  var entries: [Entry] = []
+  var pending: [Entry] = []
+  var related: [Int: String] = [:]
+  enum CodingKeys: CodingKey { case id, parent, title, handover, updated_at, revision, retired_at }
+}
+struct Snapshot: Decodable {
+  struct Edge: Decodable {
+    let source, target: Int
+    let kind: String
+  }
+  let workspace: String
+  let topics: [Topic]
+  let items, pending, inbox, archived: [Record]
+  let edges: [Edge]
+}
+
+struct WorkspaceData {
+  let name: String
+  let topics: [Topic]
+  let shared: [Entry]
+  let captures: [Capture]
+
+  init(_ data: Snapshot) {
+    name = data.workspace
+    captures =
+      data.inbox.map { Capture(entry: Entry($0), archived: false) }
+      + data.archived.map { Capture(entry: Entry($0), archived: true) }
+    let items = Dictionary(grouping: data.items, by: \.topic)
+    let pending = Dictionary(grouping: data.pending, by: \.topic)
+    shared = (items[nil] ?? []).map(Entry.init)
+    var links: [Int: [Int: String]] = [:]
+    for edge in data.edges {
+      links[edge.source, default: [:]][edge.target] = edge.kind
+      links[edge.target, default: [:]][edge.source] = edge.kind == "related" ? "related" : "blocks"
+    }
+    for topic in data.topics {
+      if let parent = topic.parent {
+        links[parent, default: [:]][topic.id] = "child"
+        links[topic.id, default: [:]][parent] = "parent"
+      }
+    }
+    let formatter = DateFormatter()
+    formatter.locale = Locale(identifier: "en_US_POSIX")
+    formatter.timeZone = TimeZone(secondsFromGMT: 0)
+    formatter.dateFormat = "yyyy-MM-dd HH:mm:ss"
+    let relative = RelativeDateTimeFormatter()
+    relative.unitsStyle = .abbreviated
+    topics = data.topics.map { input in
+      var t = input
+      t.entries = (items[t.id] ?? []).map(Entry.init)
+      t.pending = (pending[t.id] ?? []).map(Entry.init)
+      t.related = links[t.id] ?? [:]
+      t.age =
+        formatter.date(from: t.updated_at).map {
+          relative.localizedString(for: $0, relativeTo: Date())
+        } ?? t.updated_at
+      return t
+    }
+  }
+}
+
+struct Receipt: Decodable {
+  struct ID: Decodable { let id: Int }
+  struct Delivery: Decodable {
+    let id: Int
+    let topic: Int?
+    let archived_at: String?
+  }
+  let id: Int?
+  let topic: ID?
+  let entry: Delivery?
+}
+
+// Only TrackerStore owns a connection. Its synchronous actor methods serialize
+// access, including the complete transaction for each change.
+private final class EngineConnection {
+  let handle: OpaquePointer
+  init() throws {
+    var error: UnsafeMutablePointer<CChar>?
+    guard let handle = tracker_open(&error) else { throw Self.failure(error) }
+    self.handle = handle
+  }
+  deinit { tracker_close(handle) }
+
+  private static func failure(_ text: UnsafeMutablePointer<CChar>?) -> TrackerFailure {
+    guard let text else { return TrackerFailure("Tracker engine unavailable.") }
+    defer { tracker_free(text) }
+    return TrackerFailure(String(cString: text))
+  }
+
+  func version() throws -> Int64 {
+    var error: UnsafeMutablePointer<CChar>?
+    let v = tracker_version(handle, &error)
+    guard error == nil else { throw Self.failure(error) }
+    return v
+  }
+
+  func run(_ workspace: String, _ arguments: [String]) throws -> Data {
+    guard !workspace.utf8.contains(0), !arguments.contains(where: { $0.utf8.contains(0) }) else {
+      throw TrackerFailure("Invalid null character.")
+    }
+    let request = String(decoding: try JSONEncoder().encode(arguments), as: UTF8.self)
+    var error: UnsafeMutablePointer<CChar>?
+    guard let result = tracker_call(handle, workspace, request, &error) else {
+      throw Self.failure(error)
+    }
+    defer { tracker_free(result) }
+    return Data(bytes: result, count: strlen(result))
+  }
+}
+
+struct WorkspaceCache {
+  fileprivate(set) var version: Int64 = -1
+  fileprivate(set) var names: [String] = []
+  fileprivate var snapshots: [String: WorkspaceData] = [:]
+  subscript(name: String) -> WorkspaceData? { snapshots[name] }
+}
+
+actor TrackerStore {
+  static let live = TrackerStore(
+    executable: Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/tracker"))
+  nonisolated let executable: URL
+  init(executable: URL) { self.executable = executable }
+  private var engine: EngineConnection?
+  private func connection() throws -> EngineConnection {
+    if let engine { return engine }
+    let opened = try EngineConnection()
+    engine = opened
+    return opened
+  }
+
+  func version() throws -> Int64 { try connection().version() }
+
+  // Read data_version before loading so a concurrent external commit cannot
+  // be mistaken for one already reflected in this snapshot.
+  func load(_ preferred: String, cache: WorkspaceCache = WorkspaceCache()) throws -> WorkspaceCache
+  {
+    struct Space: Decodable { let name: String }
+    let engine = try connection()
+    let decoder = JSONDecoder()
+    let v = try engine.version()
+    var next = cache
+    if next.version != v || !next.names.contains(preferred) {
+      next.names = try decoder.decode([Space].self, from: engine.run(preferred, ["spaces"])).map(
+        \.name)
+      next.snapshots.removeAll()
+      next.version = v
+    }
+    let name = next.names.contains(preferred) ? preferred : "other"
+    let snapshot = try decoder.decode(Snapshot.self, from: engine.run(name, ["snapshot"]))
+    next.snapshots[name] = WorkspaceData(snapshot)
+    return next
+  }
+
+  @discardableResult
+  func change(_ workspace: String, _ arguments: [String]) throws -> Receipt {
+    let data = try connection().run(workspace, arguments)
+    guard let action = arguments.first, ["create", "capture", "file", "promote"].contains(action)
+    else {
+      return Receipt(id: nil, topic: nil, entry: nil)
+    }
+    return try JSONDecoder().decode(Receipt.self, from: data)
+  }
+
+  // With the persistent connection open SQLite retains the WAL. Observe
+  // writes, then use data_version to distinguish other writers from ourselves.
+  nonisolated static func databaseEvents() -> AsyncStream<Void> {
+    let root =
+      ProcessInfo.processInfo.environment["TRACKER_HOME"]
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".tracker").path
+    return AsyncStream(bufferingPolicy: .bufferingNewest(1)) { stream in
+      let fd = open(root + "/tracker.db-wal", O_EVTONLY)
+      guard fd >= 0 else {
+        stream.finish()
+        return
+      }
+      let source = DispatchSource.makeFileSystemObjectSource(
+        fileDescriptor: fd, eventMask: [.write, .extend], queue: .global(qos: .utility))
+      source.setEventHandler { stream.yield(()) }
+      source.setCancelHandler { close(fd) }
+      stream.onTermination = { _ in source.cancel() }
+      source.resume()
+      stream.yield(())
+    }
+  }
+}
+
+struct TerminalSession {
+  let executable: URL
+  let directory: URL
+  let workspace: String
+  let topic: Int
+  let objective: String
+
+  // Terminal opens an owner-only, single-use script. Never evaluate message content.
+  func command() throws -> URL {
+    let fm = FileManager.default
+    var isFolder: ObjCBool = false
+    guard fm.fileExists(atPath: directory.path, isDirectory: &isFolder), isFolder.boolValue else {
+      throw TrackerFailure("Choose an existing working directory.")
+    }
+    let home =
+      ProcessInfo.processInfo.environment["TRACKER_HOME"]
+      ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".tracker").path
+    let path =
+      (ProcessInfo.processInfo.environment["PATH"] ?? "")
+      + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+    let args =
+      [executable.path, "-w", workspace, "--json", "start", String(topic)]
+      + (objective.isEmpty ? [] : [objective])
+    guard !objective.utf8.contains(0), objective != "--dry-run" else {
+      throw TrackerFailure("Choose a different session objective.")
+    }
+    func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    let script = """
+      #!/bin/zsh -f
+      /bin/rm -f -- "$0"
+      export TRACKER_HOME=\(quote(home))
+      export PATH=\(quote(path))
+      cd -- \(quote(directory.path)) || exit 1
+      exec \(args.map(quote).joined(separator: " "))
+      """
+    let file = fm.temporaryDirectory.appendingPathComponent("Tracker-\(UUID().uuidString).command")
+    guard
+      fm.createFile(
+        atPath: file.path, contents: Data(script.utf8), attributes: [.posixPermissions: 0o700])
+    else {
+      throw TrackerFailure("Could not prepare the Terminal session.")
+    }
+    return file
+  }
+}

@@ -1,5 +1,6 @@
 //! Workspace-scoped operations shared by the CLI and stdio server.
 mod db;
+mod inbox;
 use anyhow::{Context, Result, bail, ensure};
 use db::Db;
 use serde_json::{Value, json};
@@ -71,12 +72,27 @@ impl Store {
                 Some(1) => (),
                 _ => bail!("unsupported schema version"),
             }
+            // Additive extension: existing v1 clients can still open the store.
+            for stmt in include_str!("inbox.sql")
+                .split(';')
+                .filter(|s| !s.trim().is_empty())
+            {
+                s.db.query(stmt, &[])?;
+            }
             Ok(())
         })?;
         Ok(s)
     }
     fn transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
-        self.db.query("begin immediate", &[])?;
+        self.with_transaction("begin immediate", f)
+    }
+    pub fn data_version(&self) -> Result<i64> {
+        self.db.one("pragma data_version", &[])?["data_version"]
+            .as_i64()
+            .context("missing SQLite data version")
+    }
+    fn with_transaction<T>(&self, begin: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.db.query(begin, &[])?;
         let result = f().and_then(|v| {
             self.db.query("commit", &[])?;
             Ok(v)
@@ -159,6 +175,41 @@ impl Session<'_> {
     fn db(&self) -> &Db {
         &self.store.db
     }
+    /// One consistent, workspace-scoped view without creating findings directories.
+    pub fn snapshot(&self) -> Result<Value> {
+        self.store.with_transaction("begin", || {
+            let w = &[self.workspace];
+            Ok(json!({
+                "workspace": self.workspace,
+                "topics": self.db().query("select * from topic where workspace=? order by updated_at desc,id desc", w)?,
+                "items": self.db().query("select * from item where workspace=? and retired_at is null order by id desc", w)?,
+                "pending": self.pending("")?,
+                "edges": self.db().query("select * from edge where workspace=?", w)?,
+                "inbox": self.inbox(false)?,
+                "archived": self.inbox(true)?,
+            }))
+        })
+    }
+
+    pub fn rename(&self, id: &str, title: &str) -> Result<Value> {
+        ensure!(!title.trim().is_empty(), "empty title");
+        self.db().one(
+            "update topic set title=?,updated_at=current_timestamp where workspace=? and id=? returning *",
+            &[title, self.workspace, id],
+        )
+    }
+
+    pub fn edit_handover(&self, id: &str, revision: &str, value: &str) -> Result<Value> {
+        self.store.transaction(|| {
+            ensure!(
+                self.topic(id)?["revision"]
+                    == revision.parse::<u64>().context("invalid revision")?,
+                "handover changed. Copy your draft, cancel and refresh before editing again"
+            );
+            self.add(id, "handover", value, "")
+        })
+    }
+
     pub fn list(&self, all: bool) -> Result<Value> {
         Ok(json!(self.db().query("select id,title,parent,updated_at,retired_at from topic where workspace=? and (retired_at is null or ?='yes') order by updated_at desc,id desc",&[self.workspace,if all{"yes"}else{"no"}])?))
     }

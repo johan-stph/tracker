@@ -56,7 +56,7 @@ fn run() -> Result<()> {
             _ => break,
         }
     }
-    if args.last().is_some_and(|x| x == "--json") {
+    if !machine && args.last().is_some_and(|x| x == "--json") {
         args.pop();
         machine = true;
     }
@@ -80,7 +80,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["completions", shell] => {
-            let words = "skill workspace list track create search show context add retire-item link retire restore findings propose pending approve reject start backup completions";
+            let words = "skill workspace inbox snapshot rename handover list track create search show context add retire-item link retire restore findings propose pending approve reject start backup completions";
             match *shell {
                 "bash" => println!("complete -W '{words}' tracker"),
                 "zsh" => println!("compdef '_arguments \"1:command:({words})\"' tracker"),
@@ -99,6 +99,18 @@ fn run() -> Result<()> {
         _ => {
             let s = store.session(&w)?;
             match &a[..] {
+                ["snapshot"] => s.snapshot()?,
+                ["rename", id, title] => s.rename(id, title)?,
+                ["handover", id, revision, value] => s.edit_handover(id, revision, value)?,
+                ["inbox"] | ["inbox", "list"] => s.inbox(false)?,
+                ["inbox", "list", "--archived"] => s.inbox(true)?,
+                ["inbox", "add", kind, value, ann @ ..] if ann.len() <= 1 => {
+                    s.capture(kind, value, ann.first().unwrap_or(&""))?
+                }
+                ["inbox", "file" | "promote", id, target] => {
+                    s.file_inbox(id, target, a[1] == "promote")?
+                }
+                ["inbox", "archive" | "restore", id] => s.archive_inbox(id, a[1] == "archive")?,
                 ["workspace", "show"] => s.context("", false)?,
                 ["workspace", "add", kind, v, ann @ ..] if ann.len() <= 1 => {
                     s.change("", kind, v, ann.first().unwrap_or(&""))?

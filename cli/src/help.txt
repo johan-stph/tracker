@@ -4,6 +4,14 @@ tracker [-w NAME] [--json] COMMAND
   workspace list | workspace create NAME | workspace show
   workspace add KIND VALUE [ANNOTATION]
   workspace retire-item ITEM
+  inbox [list [--archived]]
+  inbox add note|ref VALUE [ANNOTATION]
+  inbox file ENTRY TOPIC                attach to an active topic
+  inbox promote ENTRY TITLE             create a topic with this entry
+  inbox archive ENTRY | inbox restore ENTRY
+  snapshot                              workspace data for the desktop app
+  rename ID TITLE
+  handover ID REVISION TEXT             save only if the revision matches
   list [--all]                          include retired topics
   create TITLE [--parent ID]
   track POINTER [TITLE]                 find or create by reference

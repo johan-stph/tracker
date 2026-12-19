@@ -165,3 +165,84 @@ fn skill_install_is_independent_and_preserves_edits() {
         assert!(!t.0.join("unused").exists());
     }
 }
+
+#[test]
+fn inbox_delivery_and_filing() {
+    let t = Sandbox::new("inbox");
+    let email = [
+        "inbox",
+        "add",
+        "ref",
+        "https://mail.example/message/42",
+        "Pilot roster",
+    ];
+    assert_eq!(t.ok(&email)["created"], true);
+    assert_eq!(t.ok(&email)["created"], false);
+    assert_eq!(t.ok(&["list"]), serde_json::json!([]));
+    t.ok(&["create", "Pilot"]);
+    assert!(!t.ok(&["context", "1"]).to_string().contains("Pilot roster"));
+    t.ok(&["workspace", "create", "work"]);
+    assert_eq!(t.ok(&["-w", "work", "inbox"]), serde_json::json!([]));
+    t.fail(&["-w", "work", "inbox", "promote", "1", "Private"]);
+    t.ok(&["-w", "work", "create", "Different workspace"]);
+    t.fail(&["inbox", "file", "1", "2"]);
+    t.ok(&["retire", "1"]);
+    t.fail(&["inbox", "file", "1", "1"]);
+    assert_eq!(t.ok(&["inbox"])[0]["annotation"], "Pilot roster");
+    t.ok(&["restore", "1"]);
+    assert_eq!(t.ok(&["inbox", "file", "1", "1"])["item"]["kind"], "ref");
+    assert_eq!(
+        t.ok(&["context", "1"])["local"]["items"][0]["annotation"],
+        "Pilot roster"
+    );
+    t.fail(&["inbox", "promote", "1", "Duplicate"]);
+    assert_eq!(t.ok(&email)["entry"]["topic"], 1);
+    assert_eq!(t.ok(&["inbox"]), serde_json::json!([]));
+}
+
+#[test]
+fn inbox_archive_and_promote() {
+    let t = Sandbox::new("inbox-archive");
+    t.fail(&["inbox", "add", "handover", "no"]);
+    t.fail(&["inbox", "add", "note", " "]);
+    t.ok(&["inbox", "add", "note", "Follow up"]);
+    t.ok(&["inbox", "archive", "1"]);
+    assert_eq!(t.ok(&["inbox"]), serde_json::json!([]));
+    assert_eq!(
+        t.ok(&["inbox", "list", "--archived"])[0]["value"],
+        "Follow up"
+    );
+    t.fail(&["inbox", "promote", "1", "Test"]);
+    t.ok(&["inbox", "restore", "1"]);
+    t.fail(&["inbox", "promote", "1", " "]);
+    let result = t.ok(&["inbox", "promote", "1", "Test"]);
+    assert_eq!(result["topic"]["id"], 1);
+    assert_eq!(result["item"]["value"], "Follow up");
+    let start = t.ok(&["start", "1", "Check approvals", "--dry-run"]);
+    let prompt = start["prompt"].as_str().unwrap();
+    assert!(prompt.contains("primary topic 1"));
+    assert!(prompt.contains("User objective: Check approvals"));
+    assert_eq!(t.ok(&["inbox"]), serde_json::json!([]));
+}
+
+#[test]
+fn desktop_snapshot() {
+    let t = Sandbox::new("desktop");
+    t.ok(&["workspace", "create", "work"]);
+    t.ok(&["-w", "work", "create", "Private"]);
+    t.ok(&["-w", "work", "inbox", "add", "note", "Private"]);
+    t.ok(&["create", "Before"]);
+    t.fail(&["rename", "1", "Cross workspace"]);
+    t.fail(&["rename", "2", " "]);
+    t.ok(&["rename", "2", "After"]);
+    t.ok(&["handover", "2", "0", "Saved"]);
+    t.fail(&["handover", "2", "0", "Stale"]);
+    t.ok(&["add", "2", "note", "--json"]);
+    t.ok(&["propose", "2", "note", "Review"]);
+    let snapshot = t.ok(&["snapshot"]);
+    assert!(!snapshot.to_string().contains("Private"));
+    assert_eq!(snapshot["topics"][0]["title"], "After");
+    assert_eq!(snapshot["topics"][0]["handover"], "Saved");
+    assert_eq!(snapshot["items"][0]["value"], "--json");
+    assert_eq!(snapshot["pending"][0]["value"], "Review");
+}

@@ -1,0 +1,15 @@
+cask "tracker-desktop" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/johan-stph/tracker/releases/download/v#{version}/tracker-desktop-#{version}-aarch64-apple-darwin.zip"
+  name "Tracker"
+  desc "Manage local topics, inbox items and Codex sessions"
+  homepage "https://github.com/johan-stph/tracker"
+
+  depends_on arch: :arm64
+  depends_on macos: :sequoia
+  depends_on formula: "johan-stph/tracker/tracker"
+
+  app "Tracker.app"
+end
