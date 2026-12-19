@@ -1,9 +1,9 @@
 class Tracker < Formula
   desc "Track local work topics, references and handovers across agent sessions"
   homepage "https://github.com/johan-stph/tracker"
-  url "https://github.com/johan-stph/tracker/releases/download/v0.1.1/tracker-0.1.1-aarch64-apple-darwin.tar.gz"
-  version "0.1.1"
-  sha256 "de438f187737568229de1501f731d5beecc89c10e6e5fd0cfa1211643feeef32"
+  url "https://github.com/johan-stph/tracker/releases/download/v0.2.0/tracker-0.2.0-aarch64-apple-darwin.tar.gz"
+  version "0.2.0"
+  sha256 "091023afe5969900edd99a01b7bf5c13a2aaaf45dbea47231831f9d7e11ec136"
 
   depends_on arch: :arm64
   depends_on :macos
