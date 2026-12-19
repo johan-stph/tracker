@@ -4,7 +4,7 @@ cask "tracker-desktop" do
 
   url "https://github.com/johan-stph/tracker/releases/download/v#{version}/tracker-desktop-#{version}-aarch64-apple-darwin.zip"
   name "Tracker"
-  desc "Manage local topics, inbox items and Codex sessions"
+  desc "Manage local topics, inbox items and coding assistant sessions"
   homepage "https://github.com/johan-stph/tracker"
 
   depends_on arch: :arm64

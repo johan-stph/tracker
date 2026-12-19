@@ -1,38 +1,27 @@
 import AppKit
-import SwiftUI
 
-struct Mark: View {
-  var body: some View {
-    ZStack {
-      RoundedRectangle(cornerRadius: 185, style: .continuous)
-        .fill(
-          LinearGradient(
-            colors: [
-              Color(red: 0.43, green: 0.39, blue: 0.95),
-              Color(red: 0.20, green: 0.16, blue: 0.65),
-            ],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
-        .frame(width: 825, height: 825)
-        .shadow(color: .black.opacity(0.24), radius: 22, y: 17)
-      ForEach(0..<3) { i in
-        let y = CGFloat(648 - i * 139)
-        Path { p in
-          p.move(to: CGPoint(x: 260, y: y))
-          p.addLine(to: CGPoint(x: 512, y: y + 124))
-          p.addLine(to: CGPoint(x: 764, y: y))
-          if i == 2 {
-            p.addLine(to: CGPoint(x: 512, y: y - 124))
-            p.closeSubpath()
-          }
-        }.stroke(
-          .white.opacity(0.58 + Double(i) * 0.21),
-          style: StrokeStyle(lineWidth: 59, lineCap: .round, lineJoin: .round))
-      }
-    }.frame(width: 1024, height: 1024)
-  }
-}
 @main struct MakeIcon {
+  static func drawMark(in context: CGContext) {
+    let tile = CGRect(x: 96, y: 96, width: 832, height: 832)
+    context.setFillColor(CGColor(red: 0.075, green: 0.09, blue: 0.125, alpha: 1))
+    context.addPath(CGPath(roundedRect: tile, cornerWidth: 188, cornerHeight: 188, transform: nil))
+    context.fillPath()
+
+    let white = CGColor(gray: 0.99, alpha: 1)
+    let mint = CGColor(red: 0.30, green: 0.94, blue: 0.75, alpha: 1)
+    context.setLineWidth(112)
+    context.setLineCap(.round)
+    func track(_ x: CGFloat, _ y: CGFloat, _ rise: CGFloat, _ color: CGColor) {
+      context.setStrokeColor(color)
+      context.move(to: CGPoint(x: x, y: y))
+      context.addLine(to: CGPoint(x: x + rise / 2, y: y + rise))
+      context.strokePath()
+    }
+    track(272, 448, 192, white)
+    track(400, 288, 448, white)
+    track(656, 384, 192, mint)
+  }
+
   @MainActor static func main() throws {
     func chunk(_ kind: String, _ payload: Data) -> Data {
       var length = UInt32(payload.count + 8).bigEndian
@@ -43,9 +32,15 @@ struct Mark: View {
       (16, "icp4"), (32, "icp5"), (64, "icp6"), (128, "ic07"), (256, "ic08"), (512, "ic09"),
       (1024, "ic10"),
     ] {
-      let renderer = ImageRenderer(content: Mark())
-      renderer.scale = CGFloat(size) / 1024
-      let png = NSBitmapImageRep(cgImage: renderer.cgImage!).representation(
+      guard let context = CGContext(
+        data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpace(name: CGColorSpace.sRGB)!,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+      else { throw CocoaError(.fileWriteUnknown) }
+      let scale = CGFloat(size) / 1024
+      context.scaleBy(x: scale, y: scale)
+      drawMark(in: context)
+      let png = NSBitmapImageRep(cgImage: context.makeImage()!).representation(
         using: .png, properties: [:])!
       contents.append(chunk(key, png))
     }

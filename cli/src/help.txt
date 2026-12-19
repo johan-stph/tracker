@@ -24,7 +24,7 @@ tracker [-w NAME] [--json] COMMAND
   findings [ID]                         print local directory
   propose ID KIND VALUE [ANNOTATION]    also supports retire-item
   pending [ID] | approve P... | reject P...
-  start ID [OBJECTIVE] [--dry-run]      launch Codex in current directory
+  start [--assistant codex|claude] ID [OBJECTIVE] [--dry-run]  launch here (default codex)
   backup NEW_DIRECTORY                  snapshot all workspaces
   skill install                         install the embedded Codex skill
   completions bash|zsh

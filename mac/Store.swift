@@ -241,12 +241,60 @@ actor TrackerStore {
   }
 }
 
+enum Assistant: String, CaseIterable {
+  case codex = "Codex"
+  case claude = "Claude Code"
+  var binary: String { self == .codex ? "codex" : "claude" }
+}
+
+enum SessionTerminal: String, CaseIterable {
+  case terminal = "Terminal"
+  case ghostty = "Ghostty"
+  case cmux
+}
+
+struct SessionFolders {
+  let workspace: String
+  let topic: Int?
+  var defaults: UserDefaults = .standard
+  private var workspaceKey: String { "folder." + workspace }
+  private var topicKey: String? { topic.map { "topicFolder.\(workspace).\($0)" } }
+  var workspacePath: String? { defaults.string(forKey: workspaceKey) }
+  var topicPath: String? { topicKey.flatMap { defaults.string(forKey: $0) } }
+  var preferred: String { topicPath ?? workspacePath ?? "" }
+
+  func setWorkspace(_ path: String?) { defaults.set(path, forKey: workspaceKey) }
+  func setTopic(_ path: String?) {
+    if let topicKey { defaults.set(path, forKey: topicKey) }
+  }
+}
+
 struct TerminalSession {
   let executable: URL
   let directory: URL
   let workspace: String
   let topic: Int
   let objective: String
+
+  var assistant: Assistant = .codex
+
+  static var searchPath: String {
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    return (ProcessInfo.processInfo.environment["PATH"] ?? "")
+      + ":\(home)/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+  }
+
+  static func locate(_ binary: String) -> URL? {
+    for dir in searchPath.split(separator: ":") where dir.hasPrefix("/") {
+      let url = URL(fileURLWithPath: String(dir)).appendingPathComponent(binary)
+      if FileManager.default.isExecutableFile(atPath: url.path) { return url }
+    }
+    return nil
+  }
+
+  static func quote(_ s: String) -> String {
+    "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+  }
 
   // Terminal opens an owner-only, single-use script. Never evaluate message content.
   func command() throws -> URL {
@@ -258,21 +306,21 @@ struct TerminalSession {
     let home =
       ProcessInfo.processInfo.environment["TRACKER_HOME"]
       ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".tracker").path
-    let path =
-      (ProcessInfo.processInfo.environment["PATH"] ?? "")
-      + ":/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
     let args =
-      [executable.path, "-w", workspace, "--json", "start", String(topic)]
+      [
+        executable.path, "-w", workspace, "--json", "start", "--assistant", assistant.binary,
+        String(topic),
+      ]
       + (objective.isEmpty ? [] : [objective])
     guard !objective.utf8.contains(0), objective != "--dry-run" else {
       throw TrackerFailure("Choose a different session objective.")
     }
-    func quote(_ s: String) -> String { "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'" }
+    let quote = Self.quote
     let script = """
       #!/bin/zsh -f
       /bin/rm -f -- "$0"
       export TRACKER_HOME=\(quote(home))
-      export PATH=\(quote(path))
+      export PATH=\(quote(Self.searchPath))
       cd -- \(quote(directory.path)) || exit 1
       exec \(args.map(quote).joined(separator: " "))
       """

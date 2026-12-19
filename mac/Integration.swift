@@ -101,17 +101,40 @@ struct Integration {
     let folder = URL(fileURLWithPath: root).appendingPathComponent("Sam's project")
     try fm.createDirectory(at: folder, withIntermediateDirectories: false)
     let objective = "Sam's check $(echo wrong)\nLine two — $HOME"
-    let script = try TerminalSession(
-      executable: store.executable, directory: folder, workspace: w, topic: 2, objective: objective
-    ).command()
-    let p = Process()
-    p.executableURL = script
-    try p.run()
-    p.waitUntilExit()
-    precondition(p.terminationStatus == 0 && !fm.fileExists(atPath: script.path))
-    let prompt = try String(contentsOf: folder.appendingPathComponent("prompt"), encoding: .utf8)
-    precondition(
-      prompt.contains("workspace tracker, primary topic 2") && prompt.hasSuffix(objective))
-    print("Desktop integration passed, including the Terminal command and simulated Codex launch.")
+    let suite = "tracker-test-" + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set("/legacy", forKey: "folder.tracker")
+    let folders = SessionFolders(workspace: w, topic: 2, defaults: defaults)
+    precondition(folders.preferred == "/legacy")
+    folders.setTopic("/override")
+    folders.setWorkspace("/new")
+    precondition(folders.preferred == "/override")
+    precondition(SessionFolders(workspace: w, topic: nil, defaults: defaults).preferred == "/new")
+    precondition(SessionFolders(workspace: "other", topic: 2, defaults: defaults).preferred.isEmpty)
+    folders.setTopic(nil)
+    precondition(folders.preferred == "/new")
+    folders.setWorkspace(nil)
+    precondition(folders.preferred.isEmpty)
+    for agent in Assistant.allCases {
+      let script = try TerminalSession(
+        executable: store.executable, directory: folder, workspace: w, topic: 2,
+        objective: objective, assistant: agent
+      ).command()
+      let contents = try String(contentsOf: script, encoding: .utf8)
+      precondition(contents.contains("--assistant' '\(agent.binary)'"))
+      let p = Process()
+      p.executableURL = script
+      try p.run()
+      p.waitUntilExit()
+      precondition(p.terminationStatus == 0 && !fm.fileExists(atPath: script.path))
+      let prompt = try String(contentsOf: folder.appendingPathComponent("prompt"), encoding: .utf8)
+      precondition(
+        prompt.contains("workspace tracker, primary topic 2") && prompt.hasSuffix(objective))
+      try fm.removeItem(at: folder.appendingPathComponent("prompt"))
+    }
+    print(
+      "Desktop integration passed, including folder defaults and simulated Codex and Claude launches."
+    )
   }
 }

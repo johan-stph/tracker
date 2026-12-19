@@ -1,10 +1,10 @@
 # Tracker
 
-A local topic tracker for work that spans multiple repositories and short-lived Codex sessions. Keep the links, the reasoning behind them and a handover. Let the agent look up live external state when needed.
+A local topic tracker for work that spans multiple repositories and short-lived coding sessions. Keep the links, the reasoning behind them and a handover. Let the agent look up live external state when needed.
 
 ## Native Mac app
 
-Build on macOS with Rust and the Swift command line tools. The desktop app links the Rust engine directly through a small C interface in `mac/bridge`. The bundled CLI is used only to launch interactive Codex sessions. It uses the same local database as the terminal CLI, normally in `~/.tracker`. The app adds inbox tables on first open and keeps existing topics intact.
+Build on macOS with Rust and the Swift command line tools. The desktop app links the Rust engine directly through a small C interface in `mac/bridge`. The bundled CLI is used only to launch interactive assistant sessions. It uses the same local database as the terminal CLI, normally in `~/.tracker`. The app adds inbox tables on first open and keeps existing topics intact.
 
 ```sh
 ./mac/build.sh
@@ -13,11 +13,12 @@ open dist/Tracker.app
 
 You can copy the entire app to Applications. This local build is ad hoc signed.
 
-- **Start session** (⌘↩) opens Codex in Terminal. Choose the project directory once per workspace and optionally give Codex an objective. Install the Codex CLI and sign in first. The app remembers the folder after handing off to Terminal.
-- **Quick capture** (⇧⌘I) saves a note or pasted message link. **Inbox** (⌘I) lets you file, archive, or promote an item. Starting from the inbox creates the topic before opening Terminal. If launch fails after promotion, retry from that topic.
+- **Settings** (⌘,) lets you choose Codex or Claude Code and Terminal, Ghostty or cmux. Install and sign in to the selected assistant CLI first. For cmux, start the app and allow CLI access from outside cmux.
+- **Start session** (⌘↩) opens the selected assistant in your project folder. Enter an optional objective. Choose a folder for this session or use **Folder defaults** to save or clear a workspace or topic folder. Topic folders take precedence. Existing remembered workspace folders remain defaults. Inbox sessions use the workspace folder.
+- **Quick capture** (⇧⌘I) saves a note or pasted message link. **Inbox** (⌘I) lets you file, archive, or promote an item. Starting from the inbox creates the topic before launching the session. If launch fails after promotion, retry from that topic.
 - Use ⇧⌘N for a workspace, ⌘N for a topic, ⌘F for search, and ⌘/ for more shortcuts. The first visit loads a workspace on a background actor. Subsequent switches use an in-memory cache. Tracker watches SQLite’s write-ahead log and checks the connection’s data version on notifications and app activation. External commits invalidate cached workspaces and refresh the current view after any open editor closes. ⌘R forces a refresh.
 - Use the Pending tab for proposal review. Context changes you make directly in the app take effect immediately. Open Connections to link topics.
-- Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with a simulated Codex executable. Run `cargo test --workspace --locked` for the Rust tests.
+- Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with simulated Codex and Claude Code executables. Run `cargo test --workspace --locked` for the Rust tests.
 
 ## Install
 
@@ -103,9 +104,10 @@ tracker link 1 blocked-by 2
 tracker context 1 --json
 tracker start 1 'Investigate the gateway' --dry-run
 tracker start 1 'Investigate the gateway'
+tracker start --assistant claude 1 'Review the fix'
 ```
 
-Start runs Codex in the current terminal and working directory with embedded capture instructions. The agent retrieves context by ID. The CLI needs write access to TRACKER_HOME, including for SQLite initialization. Start respects existing Codex permissions. For sandboxed sessions use a writable local data directory or a separately configured MCP process. Keep tracker data outside version control.
+Start runs Codex by default or Claude Code with `--assistant claude` in the current terminal and working directory with embedded capture instructions. The agent retrieves context by ID. The CLI needs write access to TRACKER_HOME, including for SQLite initialization. Start respects the selected assistant’s existing permissions. For sandboxed sessions use a writable local data directory or a separately configured MCP process. Keep tracker data outside version control.
 
 ## Review and resume
 
@@ -159,8 +161,8 @@ Set the workspace version in Cargo.toml, update Cargo.lock and commit both on ma
 
 ```sh
 git push origin main
-git tag -a v0.2.0 -m "Tracker 0.2.0"
-git push origin refs/tags/v0.2.0
+git tag -a v0.3.0 -m "Tracker 0.3.0"
+git push origin refs/tags/v0.3.0
 ```
 
 The Release workflow checks that the tag matches the CLI version and belongs to main. It tests and packages the CLI pair and native app on an Apple Silicon runner, creates a GitHub Release, verifies both downloaded archives against their SHA-256 files and updates Formula/tracker.rb and Casks/tracker-desktop.rb on main using the [Contents API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents). Edit the templates in release/ for future changes. The workflow token needs contents write access and permission to update main. No additional repository secret is needed.
@@ -170,5 +172,5 @@ After a successful run, use `git pull --ff-only` to pick up both tap commits. If
 To retry an existing tag without moving it, dispatch the workflow from main. It checks out and builds the requested tag, including its release scripts.
 
 ```sh
-gh workflow run release.yml --ref main -f tag=v0.2.0
+gh workflow run release.yml --ref main -f tag=v0.3.0
 ```

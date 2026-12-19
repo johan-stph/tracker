@@ -40,7 +40,78 @@ struct SessionStyle: ButtonStyle {
   }
 }
 
+extension SessionTerminal {
+  @MainActor func resolve() throws -> URL {
+    if self == .cmux {
+      if let cli = TerminalSession.locate("cmux") { return cli }
+      let bundled = URL(fileURLWithPath: "/Applications/cmux.app/Contents/Resources/bin/cmux")
+      if FileManager.default.isExecutableFile(atPath: bundled.path) { return bundled }
+    } else if let url = NSWorkspace.shared.urlForApplication(
+      withBundleIdentifier: self == .terminal ? "com.apple.Terminal" : "com.mitchellh.ghostty"
+    ) {
+      return url
+    }
+    throw TrackerFailure("Install \(rawValue) or choose another terminal in Settings.")
+  }
+
+  @MainActor func open(_ script: URL, using app: URL) async throws {
+    switch self {
+    case .terminal:
+      _ = try await NSWorkspace.shared.open(
+        [script], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
+    case .ghostty:
+      let config = NSWorkspace.OpenConfiguration()
+      config.createsNewApplicationInstance = true
+      config.arguments = ["-e", script.path]
+      _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
+    case .cmux:
+      let process = Process()
+      process.executableURL = app
+      process.arguments = ["new-workspace", "--command", TerminalSession.quote(script.path)]
+      let status = try await withCheckedThrowingContinuation {
+        (reply: CheckedContinuation<Int32, Error>) in
+        process.terminationHandler = { reply.resume(returning: $0.terminationStatus) }
+        do { try process.run() } catch { reply.resume(throwing: error) }
+      }
+      guard status == 0 else {
+        throw TrackerFailure(
+          "Could not create a cmux workspace. Check that cmux is running and allows external CLI access."
+        )
+      }
+    }
+  }
+}
+
+struct SessionSettings: View {
+  @AppStorage("assistant") var assistant = Assistant.codex
+  @AppStorage("terminal") var terminal = SessionTerminal.terminal
+
+  var body: some View {
+    Form {
+      Picker("Coding assistant", selection: $assistant) {
+        ForEach(Assistant.allCases, id: \.self) { Text($0.rawValue) }
+      }
+      Picker("Terminal", selection: $terminal) {
+        ForEach(SessionTerminal.allCases, id: \.self) { Text($0.rawValue) }
+      }
+      Text("Set workspace and topic folders in Start session.")
+        .font(.callout).foregroundStyle(.secondary)
+    }.padding(24).frame(width: 400).fixedSize(horizontal: false, vertical: true)
+  }
+}
+
 struct Panel: View {
+  @AppStorage("assistant") var assistant = Assistant.codex
+  @AppStorage("terminal") var terminal = SessionTerminal.terminal
+  @State var folderNote = ""
+  var folders: SessionFolders {
+    SessionFolders(workspace: workspace, topic: filter == 3 ? nil : selected)
+  }
+  func resetDirectory() {
+    directory = folders.preferred
+    folderNote =
+      folders.topicPath != nil ? "Topic default" : directory.isEmpty ? "" : "Workspace default"
+  }
   @State var data: WorkspaceData?
   @State var busy = false
   @State var problem = ""
@@ -205,7 +276,7 @@ struct Panel: View {
   func present(_ name: String, _ text: String = "") {
     subject = ""
     if name == "Start session" {
-      directory = UserDefaults.standard.string(forKey: "folder." + workspace) ?? ""
+      resetDirectory()
     }
     sheet = name
     draft = text
@@ -367,7 +438,7 @@ struct Panel: View {
       ("Switch workspace", "⌘1 – ⌘9"), ("Previous / next topic", "⌥↑  /  ⌥↓"),
       ("Active / Pending / Retired", "⌥1 – ⌥3"), ("Context / Pending / Connections", "⌥⌘1 – ⌥⌘3"),
       ("Edit handover", "⇧⌘E"), ("Add context", "⇧⌘A"), ("Start session", "⌘↩"), ("Refresh", "⌘R"),
-      ("Toggle sidebar", "⌃⌘S"), ("Keyboard shortcuts", "⌘/"),
+      ("Settings", "⌘,"), ("Toggle sidebar", "⌃⌘S"), ("Keyboard shortcuts", "⌘/"),
     ]
     return VStack(spacing: 12) {
       HStack {
@@ -891,7 +962,10 @@ struct Panel: View {
     panel.canCreateDirectories = true
     panel.prompt = "Choose"
     if !directory.isEmpty { panel.directoryURL = URL(fileURLWithPath: directory) }
-    if panel.runModal() == .OK, let url = panel.url { directory = url.path }
+    if panel.runModal() == .OK, let url = panel.url {
+      directory = url.path
+      folderNote = "This session only"
+    }
   }
   func launch(_ title: String, _ objective: String) {
     guard !busy else { return }
@@ -906,19 +980,16 @@ struct Panel: View {
       defer { busy = false }
       var promoted: Int?
       do {
-        guard
-          let terminal = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: "com.apple.Terminal")
-        else { throw TrackerFailure("Terminal.app was not found.") }
-        guard
-          FileManager.default.isExecutableFile(atPath: "/opt/homebrew/bin/codex")
-            || FileManager.default.isExecutableFile(atPath: "/usr/local/bin/codex")
-            || (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":").contains(
-              where: {
-                FileManager.default.isExecutableFile(atPath: String($0) + "/codex")
-              })
-        else { throw TrackerFailure("Install Codex or make it available on PATH.") }
-        _ = try folder.checkResourceIsReachable()
+        let targetTerminal = terminal
+        let agent = assistant
+        let app = try targetTerminal.resolve()
+        guard TerminalSession.locate(agent.binary) != nil else {
+          throw TrackerFailure(
+            "Install \(agent.rawValue) or make \(agent.binary) available on PATH.")
+        }
+        guard try folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else {
+          throw TrackerFailure("Choose an existing working folder.")
+        }
         if let source {
           let result = try await store.change(
             scope, ["promote", String(source.id), title])
@@ -929,17 +1000,14 @@ struct Panel: View {
         }
         let session = TerminalSession(
           executable: store.executable, directory: folder, workspace: scope,
-          topic: promoted ?? id, objective: objective)
+          topic: promoted ?? id, objective: objective, assistant: agent)
         let command = try session.command()
         do {
-          _ = try await NSWorkspace.shared.open(
-            [command], withApplicationAt: terminal,
-            configuration: NSWorkspace.OpenConfiguration())
+          try await targetTerminal.open(command, using: app)
         } catch {
           try? FileManager.default.removeItem(at: command)
           throw error
         }
-        UserDefaults.standard.set(folder.path, forKey: "folder." + scope)
         sheet = ""
       } catch {
         problem = (promoted.map { "Saved as topic #\($0). " } ?? "") + error.localizedDescription
@@ -959,15 +1027,44 @@ struct Panel: View {
         Text(workspace.capitalized + "  /  #" + String(selected) + "  /  " + topic.title)
           .fontWeight(.medium)
       }
-      TextField("What should Codex work on? (optional)", text: $draft, axis: .vertical)
-        .lineLimit(3...6).textFieldStyle(.roundedBorder)
+      TextField(
+        "What should \(assistant.rawValue) work on? (optional)", text: $draft, axis: .vertical
+      )
+      .lineLimit(3...6).textFieldStyle(.roundedBorder)
       HStack {
         Label(directory.isEmpty ? "Choose a working folder" : directory, systemImage: "folder")
           .lineLimit(1).truncationMode(.middle).help(directory)
         Spacer()
         Button("Choose…") { chooseDirectory() }
       }
-      Text("Opens Codex in Terminal. Tracker remembers this folder for the workspace.")
+      HStack {
+        Menu("Folder defaults") {
+          Button("Use for \(workspace)") {
+            folders.setWorkspace(directory)
+            folderNote = "Workspace default saved"
+          }
+          .disabled(directory.isEmpty)
+          if !fromInbox {
+            Button("Use for topic #\(selected)") {
+              folders.setTopic(directory)
+              folderNote = "Topic default saved"
+            }
+            .disabled(directory.isEmpty)
+            Button("Clear topic default") {
+              folders.setTopic(nil)
+              resetDirectory()
+            }
+            .disabled(folders.topicPath == nil)
+          }
+          Button("Clear workspace default") {
+            folders.setWorkspace(nil)
+            resetDirectory()
+          }
+          .disabled(folders.workspacePath == nil)
+        }.fixedSize()
+        Text(folderNote).font(.callout).foregroundStyle(muted)
+      }
+      Text("Opens \(assistant.rawValue) in \(terminal.rawValue).")
         .foregroundStyle(muted)
       HStack {
         Spacer()
@@ -1242,5 +1339,6 @@ struct TrackerDesktop: App {
     Window("Tracker", id: "tracker") {
       Panel().onAppear { NSApp.activate(ignoringOtherApps: true) }
     }.defaultSize(width: 1140, height: 815).commands { TrackerCommands() }
+    Settings { SessionSettings() }
   }
 }
