@@ -2,7 +2,11 @@
 mod areas;
 mod db;
 mod inbox;
+mod migrate;
 mod sessions;
+fn new_id() -> String {
+    uuid::Uuid::now_v7().to_string()
+}
 use anyhow::{Context, Result, bail, ensure};
 use db::Db;
 use serde_json::{Value, json};
@@ -61,52 +65,13 @@ impl Store {
             }
         }
         let s = Self { db, root };
-        s.transaction(|| {
-            match s.db.one("pragma user_version", &[])?["user_version"].as_i64() {
-                Some(0) => {
-                    for stmt in include_str!("001.sql")
-                        .split(';')
-                        .filter(|s| !s.trim().is_empty())
-                    {
-                        s.db.query(stmt, &[])?;
-                    }
-                }
-                Some(1) => (),
+        s.transaction(
+            || match s.db.one("pragma user_version", &[])?["user_version"].as_i64() {
+                Some(version @ (0 | 1)) => migrate::install(&s.db, version),
+                Some(2) => Ok(()),
                 _ => bail!("unsupported schema version"),
-            }
-            // A trigger also preserves changes made by older desktop and CLI builds.
-            s.db.query(
-                "CREATE TABLE IF NOT EXISTS handover_history (
-                workspace TEXT NOT NULL, topic INTEGER NOT NULL, revision INTEGER NOT NULL,
-                handover TEXT NOT NULL, replaced_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY(topic, revision),
-                FOREIGN KEY(workspace,topic) REFERENCES topic(workspace,id))",
-                &[],
-            )?;
-            s.db.query(
-                "CREATE TRIGGER IF NOT EXISTS save_handover BEFORE UPDATE OF handover ON topic
-                WHEN old.handover <> '' AND old.handover <> new.handover
-                BEGIN
-                  INSERT INTO handover_history(workspace,topic,revision,handover)
-                  VALUES(old.workspace,old.id,old.revision,old.handover);
-                END",
-                &[],
-            )?;
-            // Additive extension: existing v1 clients can still open the store.
-            for stmt in concat!(
-                include_str!("inbox.sql"),
-                "\n",
-                include_str!("areas.sql"),
-                "\n",
-                include_str!("sessions.sql")
-            )
-            .split(';')
-            .filter(|s| !s.trim().is_empty())
-            {
-                s.db.query(stmt, &[])?;
-            }
-            Ok(())
-        })?;
+            },
+        )?;
         Ok(s)
     }
     fn transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -209,7 +174,7 @@ impl Session<'_> {
                 "workspace": self.workspace,
                 "areas": self.areas()?,
                 "conversations": self.conversations("")?,
-                "topics": self.db().query("select * from located_topic where workspace=? order by updated_at desc,id desc", w)?,
+                "topics": self.db().query("select t.*, cast(l.old_id as text) as legacy_folder from located_topic t left join legacy_topic l on l.id=t.id where t.workspace=? order by t.updated_at desc,t.id desc", w)?,
                 "items": self.db().query("select * from item where workspace=? and retired_at is null order by id desc", w)?,
                 "pending": self.pending("")?,
                 "deleted": self.db().query("select * from item where workspace=? and retired_at is not null order by retired_at desc,id desc", w)?,
@@ -271,11 +236,11 @@ impl Session<'_> {
     }
 
     pub fn list(&self, all: bool) -> Result<Value> {
-        Ok(json!(self.db().query("select id,title,parent,area_id,area,updated_at,retired_at from located_topic where workspace=? and (retired_at is null or ?='yes') order by updated_at desc,id desc",&[self.workspace,if all{"yes"}else{"no"}])?))
+        Ok(json!(self.db().query("select id,title,area_id,area,updated_at,retired_at from located_topic where workspace=? and (retired_at is null or ?='yes') order by updated_at desc,id desc",&[self.workspace,if all{"yes"}else{"no"}])?))
     }
     pub fn search(&self, q: &str, global: bool) -> Result<Value> {
         ensure!(!q.trim().is_empty(), "empty search");
-        Ok(json!(self.db().query("select distinct t.workspace,t.id,t.title,t.retired_at,t.parent,t.area_id,t.area from located_topic t
+        Ok(json!(self.db().query("select distinct t.workspace,t.id,t.title,t.retired_at,t.area_id,t.area from located_topic t
  left join item i on i.workspace=t.workspace and i.topic=t.id and i.retired_at is null
  where (t.workspace=?1 or ?2='yes') and
  (instr(lower(t.title||char(10)||t.handover||char(10)||coalesce(t.area,'')),lower(?3))>0 or instr(lower(i.value||char(10)||i.annotation),lower(?3))>0)
@@ -289,33 +254,22 @@ impl Session<'_> {
                 ticket_key(r["value"].as_str().unwrap()).eq_ignore_ascii_case(ticket_key(pointer))
             })
             .collect();
-        found.dedup_by_key(|r| r["id"].as_i64());
+        found.dedup_by(|a, b| a["id"] == b["id"]);
         Ok(found)
     }
     pub fn track(&self, pointer: &str, title: &str) -> Result<Value> {
         self.store.transaction(|| {
             let found = self.matches(pointer)?;
             if found.is_empty() {
-                let t = self.create(title, "")?;
-                self.add(&t["id"].to_string(), "ref", pointer, "")?;
+                let t = self.insert_topic(title, "")?;
+                self.add(t["id"].as_str().unwrap(), "ref", pointer, "")?;
                 Ok(json!({"created":true,"matches":[t]}))
             } else {
                 Ok(json!({"created":false,"matches":found}))
             }
         })
     }
-    pub fn create(&self, title: &str, parent: &str) -> Result<Value> {
-        ensure!(!title.trim().is_empty(), "empty title");
-        if !parent.is_empty() {
-            self.topic(parent)?;
-        }
-        self.db().one(
-            "insert into topic(workspace,title,parent) values(?,?,nullif(?,'')) returning *",
-            &[self.workspace, title, parent],
-        )
-    }
     fn topic(&self, id: &str) -> Result<Value> {
-        id.parse::<u64>().context("expected numeric topic ID")?;
         self.db().one(
             "select * from located_topic where workspace=? and id=?",
             &[self.workspace, id],
@@ -343,7 +297,8 @@ impl Session<'_> {
     pub fn findings(&self, id: &str) -> Result<PathBuf> {
         let mut path = self.store.root.join("workspaces").join(self.workspace);
         if !id.is_empty() {
-            path = path.join("topics").join(self.topic(id)?["id"].to_string());
+            let key=self.db().one("select coalesce(cast(l.old_id as text),t.id) as folder from topic t left join legacy_topic l on t.id=l.id where t.workspace=? and t.id=?", &[self.workspace,id])?;
+            path = path.join("topics").join(key["folder"].as_str().unwrap());
         }
         path = path.join("findings");
         fs::create_dir_all(&path)?;
@@ -371,8 +326,7 @@ impl Session<'_> {
             if history {
                 out["handovers"]=json!(self.db().query("select * from handover_history where workspace=? and topic=? order by revision desc",&[self.workspace,id])?);
             }
-            out["connections"]=json!(self.db().query("select t.id,t.title,case when t.parent=?2 then 'child' else 'parent' end as kind from topic t where t.workspace=?1 and (t.parent=?2 or t.id=(select parent from topic where workspace=?1 and id=?2))
- union select t.id,t.title,case when e.source=?2 or e.kind='related' then e.kind else 'blocks' end from edge e join topic t on t.id=case when e.source=?2 then e.target else e.source end where e.workspace=?1 and (e.source=?2 or e.target=?2)",&[self.workspace,id])?);
+            out["connections"]=json!(self.db().query("select t.id,t.title,case when e.source=?2 or e.kind='related' then e.kind else 'blocks' end as kind from edge e join topic t on t.id=case when e.source=?2 then e.target else e.source end where e.workspace=?1 and (e.source=?2 or e.target=?2)",&[self.workspace,id])?);
         }
         Ok(out)
     }
@@ -403,7 +357,7 @@ impl Session<'_> {
         let result = if kind == "retire-item" {
             self.db().one("update item set retired_at=current_timestamp where workspace=? and topic is nullif(?,'') and id=? and retired_at is null returning *",&[w,id,value])?
         } else {
-            self.db().one("insert into item(workspace,topic,kind,value,annotation) values(?,nullif(?,''),?,?,?) returning *",&[w,id,kind,value,note])?
+            self.db().one("insert into item(id,workspace,topic,kind,value,annotation) values(?,?,nullif(?,''),?,?,?) returning *",&[&new_id(),w,id,kind,value,note])?
         };
         self.touch(id)?;
         Ok(result)
@@ -413,7 +367,7 @@ impl Session<'_> {
     }
     pub fn propose(&self, id: &str, kind: &str, value: &str, note: &str) -> Result<Value> {
         self.validate(id, kind, value)?;
-        self.db().one("insert into proposal(workspace,topic,kind,value,annotation,revision) select workspace,id,?,?,?,revision from topic where workspace=? and id=? returning *",&[kind,value,note,self.workspace,id])
+        self.db().one("insert into proposal(id,workspace,topic,kind,value,annotation,revision) select ?,workspace,id,?,?,?,revision from topic where workspace=? and id=? returning *",&[&new_id(),kind,value,note,self.workspace,id])
     }
     pub fn review(&self, ids: &[String], approve: bool) -> Result<Value> {
         self.store.transaction(||{
@@ -421,9 +375,9 @@ impl Session<'_> {
  for id in ids{
  let p=self.db().one("update proposal set status=?,reviewed_at=current_timestamp where workspace=? and id=? and status='pending' returning *",&[if approve{"approved"}else{"rejected"},self.workspace,id])?;
  if approve{
- let topic=p["topic"].to_string();
- if p["kind"]=="handover"{ensure!(self.topic(&topic)?["revision"]==p["revision"],"handover changed since proposal, review again and resubmit")}
- self.add(&topic,p["kind"].as_str().unwrap(),p["value"].as_str().unwrap(),p["annotation"].as_str().unwrap())?;
+ let topic=p["topic"].as_str().unwrap();
+ if p["kind"]=="handover"{ensure!(self.topic(topic)?["revision"]==p["revision"],"handover changed since proposal, review again and resubmit")}
+ self.add(topic,p["kind"].as_str().unwrap(),p["value"].as_str().unwrap(),p["annotation"].as_str().unwrap())?;
  }
  results.push(p);
  }Ok(json!(results))

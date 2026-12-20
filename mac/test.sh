@@ -13,7 +13,7 @@ if test "$1" = resume; then
   exit
 fi
 test "$1" = --
-CODEX_THREAD_ID=12345678-1111-2222-3333-444444444444 "$TEST_HELPER" -w tracker context 2 --json >/dev/null
+CODEX_THREAD_ID=12345678-1111-2222-3333-444444444444 "$TEST_HELPER" -w tracker context "$TRACKER_CODEX_TOPIC" --json >/dev/null
 printf %s "$2" > prompt
 STUB
 cat > "$tmp/claude" <<'STUB'

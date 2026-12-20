@@ -13,7 +13,9 @@ struct Integration {
     precondition(proc.terminationStatus == 0)
   }
 
-  static func testCache(_ store: TrackerStore, helper: String) async throws {
+  static func testCache(_ store: TrackerStore, helper: String, first: String, second: String)
+    async throws
+  {
     let w = "tracker"
     var cache = try await store.load(w)
     cache = try await store.load("other", cache: cache)
@@ -35,7 +37,7 @@ struct Integration {
     )
     var events = TrackerStore.databaseEvents().makeAsyncIterator()
     _ = await events.next()
-    try externalWrite(helper, ["add", "2", "note", "External edit"])
+    try externalWrite(helper, ["add", second, "note", "External edit"])
     let timeout = Task {
       try await Task.sleep(nanoseconds: 5_000_000_000)
       fatalError("Timed out waiting for an external database notification")
@@ -48,26 +50,24 @@ struct Integration {
     cache = try await store.load(w, cache: cache)
     precondition(
       cache["other"] == nil && cache[w]?.topics.first?.entries.first?.value == "External edit")
-    try await store.change(w, ["context", "2", "note", "Internal edit", ""])
+    try await store.change(w, ["context", second, "note", "Internal edit", ""])
     let unchanged = try await store.version()
     precondition(cache.version == unchanged)
     do {
-      try await store.change(w, ["handover", "1", "0", "Stale"])
+      try await store.change(w, ["handover", first, "0", "Stale"])
       preconditionFailure("Accepted stale handover")
     } catch { precondition(error.localizedDescription.contains("handover changed")) }
   }
 
   static func testMixedBatch(_ executable: URL) throws {
     let topics = [1, 2, 3].map { id in
-      ["id": id, "title": "Topic", "revision": 0, "handover": "", "updated_at": ""] as [String: Any]
-    }
-    let records = [1, 2].map { id in
-      [
-        "id": id + 10, "topic": id, "assistant": id == 1 ? "codex" : "claude",
-        "directory": "/saved", "last_used": "",
-      ]
+      ["id": String(id), "title": "Topic", "revision": 0, "handover": "", "updated_at": ""]
         as [String: Any]
     }
+    let records = [
+      ["id": "11", "topic": "1", "assistant": "codex", "directory": "/saved", "last_used": ""],
+      ["id": "12", "topic": "2", "assistant": "claude", "directory": "/saved", "last_used": ""],
+    ]
     let raw = try JSONSerialization.data(
       withJSONObject: [
         "workspace": "example", "topics": topics, "conversations": records, "areas": [],
@@ -77,46 +77,102 @@ struct Integration {
     let data = WorkspaceData(try JSONDecoder().decode(Snapshot.self, from: raw))
     let plan = CmuxPlan(
       data: data, executable: executable, assistant: .codex, fallback: "/fresh",
-      automatic: true, excludedRecords: [11], defaults: UserDefaults(suiteName: UUID().uuidString)!)
-    precondition(plan.tabs.map { $0.session.assistant } == [.codex, .claude, .codex])
+      automatic: true, excludedRecords: ["11"],
+      defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    precondition(plan.workspaces.map { $0.session.assistant } == [.codex, .claude, .codex])
     let all = CmuxPlan(
       data: data, executable: executable, assistant: .codex, fallback: "/fresh", automatic: true)
-    precondition(all.tabs.map { $0.session.resume } == [11, 12, nil])
+    precondition(all.workspaces.map { $0.session.resume } == ["11", "12", nil])
     let codexOnly = CmuxPlan(
       data: data, executable: executable, assistant: .codex, fallback: "/fresh")
-    precondition(codexOnly.tabs.map(\.savedID) == [11, nil, nil])
-    precondition(plan.tabs.map(\.savedID) == [11, 12, nil])
-    precondition(plan.tabs.map { $0.session.resume } == [nil, 12, nil])
-    precondition(plan.tabs.map { $0.session.directory.path } == ["/fresh", "/saved", "/fresh"])
+    precondition(codexOnly.workspaces.map(\.savedID) == ["11", nil, nil])
+    precondition(plan.workspaces.map(\.savedID) == ["11", "12", nil])
+    precondition(plan.workspaces.map { $0.session.resume } == [nil, "12", nil])
+    precondition(
+      plan.workspaces.map { $0.session.directory.path } == ["/fresh", "/saved", "/fresh"])
+  }
+
+  @MainActor
+  static func testExport(_ store: TrackerStore, area: String, leaf: String) async throws {
+    let second = try await store.change("tracker", ["create", "Sam's colors", area]).id!
+    let snapshot = try await store.load("tracker")["tracker"]!
+    let plan = CmuxPlan(
+      data: snapshot, executable: store.executable, assistant: .codex,
+      fallback: TerminalSession.trackerHome)
+    let selected: Set<String> = [second, leaf]
+    let response = Data(#"{"created":true,"group":{"ref":"workspace_group:42"}}"#.utf8)
+    var calls = [[String]]()
+    var opened = Set<String>()
+    try await plan.launch(
+      selected: selected,
+      run: { args in
+        calls.append(args)
+        if args.first == "new-workspace" {
+          let path = String(args.last!.dropFirst().dropLast())
+          let contents = try String(contentsOfFile: path, encoding: .utf8)
+          precondition(contents.contains(args[6] == "Contrast" ? leaf : second))
+          try FileManager.default.removeItem(atPath: path)
+        }
+        return response
+      }, opened: { opened.insert($0) })
+    precondition(opened == selected && calls.count == 3)
+    precondition(
+      calls[0] == [
+        "--json", "workspace-group", "create", "--name",
+        "tracker · UI / Settings / Appearance", "--external-id", "tracker:tracker:" + area,
+      ])
+    precondition(Set(calls.dropFirst().map { $0[6] }) == ["Sam's colors", "Contrast"])
+    for args in calls.dropFirst() {
+      precondition(
+        args.prefix(6) == [
+          "new-workspace", "--group", "workspace_group:42",
+          "--group-placement", "end", "--name",
+        ])
+      precondition(args.contains("--command") && !args.contains("--layout"))
+    }
+    // A retry must skip the workspace already accepted by cmux.
+    enum Failure: Error { case interrupted }
+    var scripts = [String]()
+    opened.removeAll()
+    do {
+      try await plan.launch(
+        selected: selected,
+        run: { args in
+          if args.first == "new-workspace" {
+            scripts.append(String(args.last!.dropFirst().dropLast()))
+            if scripts.count == 2 { throw Failure.interrupted }
+          }
+          return response
+        }, opened: { opened.insert($0) })
+      preconditionFailure("Expected launch failure")
+    } catch Failure.interrupted {}
+    precondition(opened.count == 1 && scripts.count == 2)
+    precondition(!FileManager.default.fileExists(atPath: scripts[1]))
+    try FileManager.default.removeItem(atPath: scripts[0])
   }
 
   static func testAreas(_ store: TrackerStore) async throws {
     let w = "tracker"
-    try await store.change(w, ["area", "", "UI"])
-    try await store.change(w, ["create", "Settings", "", "1"])
-    try await store.change(w, ["create", "Appearance", "3", ""])
-    try await store.change(w, ["create", "Contrast", "4", ""])
+    let ui = try await store.change(w, ["area", "", "UI", ""]).id!
+    let settings = try await store.change(w, ["area", "", "Settings", ui]).id!
+    let appearance = try await store.change(w, ["area", "", "Appearance", settings]).id!
+    let leaf = try await store.change(w, ["create", "Contrast", appearance]).id!
     let snapshot = try await store.load(w)[w]!
     func outline(_ query: String, _ folded: Set<String>) -> TopicOutline {
       TopicOutline(
         topics: snapshot.topics, areas: snapshot.areas, retired: false, query: query, folded: folded
       )
     }
-    precondition(outline("", []).groups[0].rows.map(\.depth) == [0, 1, 2])
-    precondition(outline("", ["a1"]).groups[0].rows.isEmpty)
-    precondition(outline("", ["t3"]).navigable.map(\.id) == [3, 2])
-    let search = outline("contrast", ["a1", "t3"])
-    precondition(search.groups.count == 1 && search.groups[0].rows.map(\.id) == [3, 4, 5])
-    precondition(search.navigable.map(\.id) == [5])
-    try await store.change(w, ["retire", "3"])
-    let updated = try await store.load(w)[w]!
-    let active = TopicOutline(
-      topics: updated.topics, areas: updated.areas, retired: false, query: "", folded: [])
-    precondition(active.groups[0].rows.map(\.id) == [4, 5])
-    try await store.change(w, ["move", "4", "", ""])
-    try await store.change(w, ["removeArea", "1"])
+    precondition(outline("", []).groups[2].rows.map(\.depth) == [2])
+    precondition(outline("", ["a" + ui]).groups.count == 2)
+    let search = outline("contrast", ["a" + settings])
+    precondition(search.groups.count == 3 && search.groups[0].count == 1)
+    precondition(search.navigable.map(\.id) == [leaf])
+    try await testExport(store, area: appearance, leaf: leaf)
+    try await store.change(w, ["move", leaf, ""])
+    for area in [appearance, settings, ui] { try await store.change(w, ["removeArea", area]) }
     let final = try await store.load(w)[w]!
-    precondition(final.areas.isEmpty && final.topics.first { $0.id == 5 }?.parent == 4)
+    precondition(final.areas.isEmpty && final.topics.first { $0.id == leaf }?.area_id == nil)
   }
 
   static func main() async throws {
@@ -131,47 +187,49 @@ struct Integration {
     let w = "tracker"
     try await store.change(w, ["createWorkspace", w])
     let first = try await store.change(w, ["create", "A test topic"])
-    precondition(first.id == 1)
+    let firstID = first.id!
     try await store.change(w, ["context", "", "repo", "https://example.org/repo", ""])
-    try await store.change(w, ["context", "1", "note", "A local note", ""])
-    try await store.change(w, ["rename", "1", "Updated title"])
-    try await store.change(w, ["handover", "1", "0", "Handover"])
-    try externalWrite(helper, ["add", "1", "note", "Saved directly"])
+    try await store.change(w, ["context", firstID, "note", "A local note", ""])
+    try await store.change(w, ["rename", firstID, "Updated title"])
+    try await store.change(w, ["handover", firstID, "0", "Handover"])
+    try externalWrite(helper, ["add", firstID, "note", "Saved directly"])
     let before = try await store.load(w)[w]!
     precondition(before.topics.first?.entries.first?.value == "Saved directly")
     precondition(before.topics.first?.title == "Updated title" && before.shared.count == 1)
-    try await store.change(w, ["editItem", "1", "3", "Corrected", "Label"])
-    try await store.change(w, ["retireItem", "1", "3"])
-    try await store.change(w, ["retireItem", "", "1"])
-    try await store.change(w, ["handover", "1", "1", ""])
+    try await store.change(
+      w, ["editItem", firstID, before.topics.first!.entries.first!.id, "Corrected", "Label"])
+    try await store.change(w, ["retireItem", firstID, before.topics.first!.entries.first!.id])
+    try await store.change(w, ["retireItem", "", before.shared.first!.id])
+    try await store.change(w, ["handover", firstID, "1", ""])
     let deleted = try await store.load(w)[w]!
     precondition(deleted.deletedShared.first?.scope == "" && deleted.shared.isEmpty)
     precondition(deleted.topics.first?.deleted.first?.value == "Corrected")
     precondition(deleted.topics.first?.handovers.first?.handover == "Handover")
-    try await store.change(w, ["restoreItem", "1", "3"])
-    try await store.change(w, ["restoreItem", "", "1"])
-    try await store.change(w, ["handover", "1", "2", "Handover"])
+    try await store.change(w, ["restoreItem", firstID, before.topics.first!.entries.first!.id])
+    try await store.change(w, ["restoreItem", "", before.shared.first!.id])
+    try await store.change(w, ["handover", firstID, "2", "Handover"])
     let item = try await store.change(
       w, ["capture", "ref", "https://outlook.example/message", "Sample subject"])
-    precondition(item.entry?.id == 1)
-    try await store.change(w, ["archive", "1"])
+    let entry = item.entry!.id
+    try await store.change(w, ["archive", entry])
     let archived = try await store.load(w)[w]!
     precondition(archived.captures.first?.archived == true)
-    try await store.change(w, ["unarchive", "1"])
-    let result = try await store.change(w, ["promote", "1", "Follow-up"])
-    precondition(result.topic?.id == 2)
-    try await store.change(w, ["link", "2", "blocked-by", "1"])
-    try await store.change(w, ["retire", "1"])
+    try await store.change(w, ["unarchive", entry])
+    let result = try await store.change(w, ["promote", entry, "Follow-up"])
+    let secondID = result.topic!.id
+    try await store.change(w, ["link", secondID, "blocked-by", firstID])
+    try await store.change(w, ["retire", firstID])
     let after = try await TrackerStore(executable: store.executable).load(w)[w]!
     precondition(after.captures.isEmpty && after.topics.count == 2)
-    let one = after.topics.first { $0.id == 1 }!
+    let one = after.topics.first { $0.id == firstID }!
     precondition(
       one.retired && one.handover == "Handover" && one.entries.count == 2 && one.deleted.isEmpty
         && one.entries.first?.caption == "Label")
-    let two = after.topics.first { $0.id == 2 }!
-    precondition(two.related[1] == "blocked-by" && two.entries.first?.caption == "Sample subject")
+    let two = after.topics.first { $0.id == secondID }!
+    precondition(
+      two.related[firstID] == "blocked-by" && two.entries.first?.caption == "Sample subject")
     try testMixedBatch(store.executable)
-    try await testCache(store, helper: helper)
+    try await testCache(store, helper: helper, first: firstID, second: secondID)
     try await testAreas(store)
     let folder = URL(fileURLWithPath: root).appendingPathComponent("Sam's project")
     try fm.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -180,20 +238,21 @@ struct Integration {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     defaults.set("/legacy", forKey: "folder.tracker")
-    let folders = SessionFolders(workspace: w, topic: 2, defaults: defaults)
+    let folders = SessionFolders(workspace: w, topic: secondID, defaults: defaults)
     precondition(folders.preferred == "/legacy")
     folders.setTopic("/override")
     folders.setWorkspace("/new")
     precondition(folders.preferred == "/override")
     precondition(SessionFolders(workspace: w, topic: nil, defaults: defaults).preferred == "/new")
-    precondition(SessionFolders(workspace: "other", topic: 2, defaults: defaults).preferred.isEmpty)
+    precondition(
+      SessionFolders(workspace: "other", topic: secondID, defaults: defaults).preferred.isEmpty)
     folders.setTopic(nil)
     precondition(folders.preferred == "/new")
     folders.setWorkspace(nil)
     precondition(folders.preferred.isEmpty)
     for agent in Assistant.allCases {
       let script = try TerminalSession(
-        executable: store.executable, directory: folder, workspace: w, topic: 2,
+        executable: store.executable, directory: folder, workspace: w, topic: secondID,
         objective: objective, assistant: agent
       ).command()
       let contents = try String(contentsOf: script, encoding: .utf8)
@@ -205,23 +264,22 @@ struct Integration {
       precondition(p.terminationStatus == 0 && !fm.fileExists(atPath: script.path))
       let prompt = try String(contentsOf: folder.appendingPathComponent("prompt"), encoding: .utf8)
       precondition(
-        prompt.contains("workspace tracker, primary topic 2") && prompt.hasSuffix(objective))
+        prompt.contains("workspace tracker, primary topic \(secondID)")
+          && prompt.hasSuffix(objective))
       try fm.removeItem(at: folder.appendingPathComponent("prompt"))
       let snapshot = try await store.load(w)[w]!
       let plan = CmuxPlan(
         data: snapshot, executable: store.executable, assistant: agent, fallback: "",
         defaults: defaults)
-      precondition(plan.tabs.allSatisfy { !$0.topic.retired })
-      let tab = plan.tabs.first { $0.id == 2 }!
-      precondition(!tab.missing && tab.session.resume != nil)
+      precondition(plan.workspaces.allSatisfy { !$0.topic.retired })
+      let job = plan.workspaces.first { $0.id == secondID }!
+      precondition(!job.missing && job.session.resume != nil)
       let fresh = CmuxPlan(
         data: snapshot, executable: store.executable, assistant: agent, fallback: "",
-        excludedRecords: Set(plan.tabs.compactMap(\.savedID)),
+        excludedRecords: Set(plan.workspaces.compactMap(\.savedID)),
         defaults: defaults)
-      precondition(fresh.tabs.allSatisfy { $0.missing && $0.session.resume == nil })
-      let restart = try tab.session.command()
-      let layout = try CmuxPlan.layout([restart])
-      precondition(layout.contains("terminal") && !layout.contains(objective))
+      precondition(fresh.workspaces.allSatisfy { $0.missing && $0.session.resume == nil })
+      let restart = try job.session.command()
       let resumed = Process()
       resumed.executableURL = restart
       try resumed.run()

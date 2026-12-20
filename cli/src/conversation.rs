@@ -44,7 +44,7 @@ pub fn launch(
 ) -> Result<()> {
     // OS locks are released even if closing a terminal kills Tracker.
     let _guard = if env::var_os("CMUX_SURFACE_ID").is_some() {
-        let path = root.join(format!("cmux-{}.lock", id.parse::<u64>()?));
+        let path = root.join(format!("cmux-{id}.lock"));
         let lock = File::options().create(true).append(true).open(path)?;
         lock.try_lock()
             .context("This topic is already running in cmux")?;

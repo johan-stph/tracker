@@ -101,17 +101,19 @@ fn run() -> Result<()> {
             let s = store.session(&w)?;
             match &a[..] {
                 ["area", "list"] => s.areas()?,
-                ["area", "create", name] => s.save_area("", name)?,
-                ["area", "rename", id, name] if !id.is_empty() => s.save_area(id, name)?,
+                ["area", "create", name] => s.save_area("", name, None)?,
+                ["area", "rename", id, name] if !id.is_empty() => s.save_area(id, name, None)?,
                 ["area", "remove", id] => s.remove_area(id)?,
-                ["move", id, "--parent", parent] if !parent.is_empty() => {
-                    s.move_topic(id, parent, "")?
+                ["area", "create", name, "--parent", parent] if !parent.is_empty() => {
+                    s.save_area("", name, Some(parent))?
                 }
-                ["move", id, "--area", area] if !area.is_empty() => s.move_topic(id, "", area)?,
-                ["move", id, "--ungrouped"] => s.move_topic(id, "", "")?,
-                ["create", title, "--area", area] if !area.is_empty() => {
-                    s.create_in(title, "", area)?
+                ["area", "move", id, "--parent", parent] if !parent.is_empty() => {
+                    s.move_area(id, parent)?
                 }
+                ["area", "move", id, "--root"] => s.move_area(id, "")?,
+                ["move", id, "--area", area] if !area.is_empty() => s.move_topic(id, area)?,
+                ["move", id, "--ungrouped"] => s.move_topic(id, "")?,
+                ["create", title, "--area", area] if !area.is_empty() => s.create(title, area)?,
                 ["snapshot"] => s.snapshot()?,
                 ["rename", id, title] => s.rename(id, title)?,
                 ["handover", id, revision, value] => s.edit_handover(id, revision, value)?,
@@ -142,9 +144,7 @@ fn run() -> Result<()> {
                 ["list"] | ["list", "--all"] => s.list(a.len() == 2)?,
                 ["search", q] | ["search", q, "--all-workspaces"] => s.search(q, a.len() == 3)?,
                 ["track", p] | ["track", p, _] => s.track(p, a.get(2).unwrap_or(p))?,
-                ["create", title] | ["create", title, "--parent", _] => {
-                    s.create_in(title, a.get(3).unwrap_or(&""), "")?
-                }
+                ["create", title] => s.create(title, "")?,
                 ["show" | "context", id] | ["show" | "context", id, "--history"] => {
                     let out = s.context(id, a.len() == 3)?;
                     if a[0] == "context" {

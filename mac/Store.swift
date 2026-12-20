@@ -6,12 +6,12 @@ struct TrackerFailure: LocalizedError {
 }
 
 struct Entry: Identifiable {
-  let id: Int
+  let id: String
   let kind, value, caption: String
   let scope: String
   let url: URL?
   init(_ item: Record) {
-    scope = item.topic.map(String.init) ?? ""
+    scope = item.topic ?? ""
     id = item.id
     value = item.value
     caption = item.annotation
@@ -37,37 +37,48 @@ struct Entry: Identifiable {
 }
 
 struct Record: Decodable {
-  let id: Int
-  let topic: Int?
+  let id: String
+  let topic: String?
   let kind, value, annotation: String
 }
 struct Capture: Identifiable {
   let entry: Entry
   let archived: Bool
-  var id: Int { entry.id }
+  var id: String { entry.id }
 }
 struct HandoverVersion: Decodable, Identifiable {
-  let topic, revision: Int
+  let topic: String
+  let revision: Int
   let handover, replaced_at: String
   var id: Int { revision }
 }
 struct Area: Identifiable, Decodable {
-  let id: Int
-  let name: String
-  static let uncategorized = Area(id: 0, name: "Uncategorized")
+  let id: String
+  let name, path: String
+  let parent: String?
+  let depth: Int
+  static let uncategorized = Area(
+    id: "", name: "Uncategorized", path: "Uncategorized", parent: nil, depth: 0)
+}
+
+extension Array where Element == Area {
+  func lineage(_ id: String?) -> [String] {
+    var path = [id ?? ""]
+    while let parent = first(where: { $0.id == path.last })?.parent { path.append(parent) }
+    return path
+  }
 }
 
 struct TopicGroup: Identifiable {
   struct Row: Identifiable {
     let topic: Topic
     let depth: Int
-    let hasChildren: Bool
-    var id: Int { topic.id }
+    var id: String { topic.id }
   }
   let area: Area
   let count: Int
   let rows: [Row]
-  var id: Int { area.id }
+  var id: String { area.id }
 }
 
 struct TopicOutline {
@@ -80,77 +91,70 @@ struct TopicOutline {
 
   init(topics: [Topic], areas: [Area], retired: Bool, query: String, folded: Set<String>) {
     let candidates = topics.filter { $0.retired == retired }
-    let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
     let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
     let matching = candidates.filter { t in
       if search.isEmpty { return true }
       let fields =
-        [t.title, t.handover, "#\(t.id)", t.area ?? Area.uncategorized.name]
+        [t.title, t.handover, t.area ?? Area.uncategorized.name]
         + t.entries.flatMap { [$0.kind, $0.value, $0.caption] }
       return fields.contains { $0.localizedCaseInsensitiveContains(search) }
     }
     matches = matching
-    var included = Set(matching.map(\.id))
-    // Preserve the path to each hit. Opposite-status parents never hide their children.
-    for t in matching {
-      var cursor = t
-      while let id = cursor.parent, let parent = byID[id], included.insert(id).inserted {
-        cursor = parent
-      }
-    }
-    let branches = Dictionary(grouping: candidates.filter { included.contains($0.id) }) {
-      $0.parent.flatMap { byID[$0] }?.id ?? 0
-    }
-    let roots = Dictionary(grouping: branches[0] ?? []) { $0.area_id ?? 0 }
-    let counts = Dictionary(grouping: matching) { $0.area_id ?? 0 }
+    let direct = Dictionary(grouping: matching) { $0.area_id ?? "" }
+    let children = Dictionary(grouping: areas, by: \.parent)
     let collapsed = search.isEmpty ? folded : []
-    groups = (areas + [.uncategorized]).compactMap { area in
-      let count = counts[area.id]?.count ?? 0
-      if !search.isEmpty && count == 0 { return nil }
-      var rows = [TopicGroup.Row]()
-      if !collapsed.contains("a\(area.id)") {
-        var stack = (roots[area.id] ?? []).reversed().map { ($0, 0) }
-        while let (topic, depth) = stack.popLast() {
-          let children = branches[topic.id] ?? []
-          rows.append(.init(topic: topic, depth: depth, hasChildren: !children.isEmpty))
-          if !collapsed.contains("t\(topic.id)") {
-            stack.append(contentsOf: children.reversed().map { ($0, depth + 1) })
-          }
-        }
+    var counts = direct.mapValues(\.count)
+    for area in areas.sorted(by: { $0.depth > $1.depth }) {
+      if let parent = area.parent {
+        let count = counts[area.id] ?? 0
+        counts[parent, default: 0] += count
       }
-      return TopicGroup(area: area, count: count, rows: rows)
     }
+    var result = [TopicGroup]()
+    var stack = ((children[nil] ?? []) + [.uncategorized]).reversed().map { $0 }
+    while let area = stack.popLast() {
+      let count = counts[area.id] ?? 0
+      if !search.isEmpty && count == 0 { continue }
+      let closed = collapsed.contains("a" + area.id)
+      let rows = (closed ? [] : direct[area.id] ?? []).map {
+        TopicGroup.Row(topic: $0, depth: area.depth)
+      }
+      result.append(TopicGroup(area: area, count: count, rows: rows))
+      if !closed { stack.append(contentsOf: (children[area.id] ?? []).reversed()) }
+    }
+    groups = result
   }
 }
 
 struct Conversation: Decodable, Identifiable {
-  let id, topic: Int
+  let id, topic: String
   let assistant, directory, last_used: String
 }
 struct Topic: Identifiable, Decodable {
   static let empty = Topic(
-    id: 0, parent: nil, area_id: nil, area: nil, title: "", handover: "", updated_at: "",
+    id: "", area_id: nil, area: nil, title: "", handover: "", updated_at: "",
     revision: 0, retired_at: nil)
-  let id: Int
-  let parent, area_id: Int?
+  let id: String
+  let area_id: String?
   let area: String?
   let title, handover, updated_at: String
   let revision: Int
   let retired_at: String?
   var retired: Bool { retired_at != nil }
+  var legacy_folder: String?
   var age = ""
   var conversations: [Conversation] = []
   var entries: [Entry] = []
   var deleted: [Entry] = []
   var handovers: [HandoverVersion] = []
-  var related: [Int: String] = [:]
+  var related: [String: String] = [:]
   enum CodingKeys: CodingKey {
-    case id, parent, area_id, area, title, handover, updated_at, revision, retired_at
+    case id, legacy_folder, area_id, area, title, handover, updated_at, revision, retired_at
   }
 }
 struct Snapshot: Decodable {
   struct Edge: Decodable {
-    let source, target: Int
+    let source, target: String
     let kind: String
   }
   let workspace: String
@@ -181,16 +185,10 @@ struct WorkspaceData {
     let conversations = Dictionary(grouping: data.conversations, by: \.topic)
     let handovers = Dictionary(grouping: data.handovers, by: \.topic)
     shared = (items[nil] ?? []).map(Entry.init)
-    var links: [Int: [Int: String]] = [:]
+    var links: [String: [String: String]] = [:]
     for edge in data.edges {
       links[edge.source, default: [:]][edge.target] = edge.kind
       links[edge.target, default: [:]][edge.source] = edge.kind == "related" ? "related" : "blocks"
-    }
-    for topic in data.topics {
-      if let parent = topic.parent {
-        links[parent, default: [:]][topic.id] = "child"
-        links[topic.id, default: [:]][parent] = "parent"
-      }
     }
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -215,13 +213,13 @@ struct WorkspaceData {
 }
 
 struct Receipt: Decodable {
-  struct ID: Decodable { let id: Int }
+  struct ID: Decodable { let id: String }
   struct Delivery: Decodable {
-    let id: Int
-    let topic: Int?
+    let id: String
+    let topic: String?
     let archived_at: String?
   }
-  let id: Int?
+  let id: String?
   let topic: ID?
   let entry: Delivery?
 }
@@ -310,7 +308,8 @@ actor TrackerStore {
   @discardableResult
   func change(_ workspace: String, _ arguments: [String]) throws -> Receipt {
     let data = try connection().run(workspace, arguments)
-    guard let action = arguments.first, ["create", "capture", "file", "promote"].contains(action)
+    guard let action = arguments.first,
+      ["area", "create", "capture", "file", "promote"].contains(action)
     else {
       return Receipt(id: nil, topic: nil, entry: nil)
     }
@@ -354,7 +353,7 @@ enum SessionTerminal: String, CaseIterable {
 
 struct SessionFolders {
   let workspace: String
-  let topic: Int?
+  let topic: String?
   var defaults: UserDefaults = .standard
   private var workspaceKey: String { "folder." + workspace }
   private var topicKey: String? { topic.map { "topicFolder.\(workspace).\($0)" } }
@@ -372,18 +371,17 @@ struct TerminalSession {
   let executable: URL
   let directory: URL
   let workspace: String
-  let topic: Int
+  let topic: String
   let objective: String
 
   var assistant: Assistant = .codex
-  var resume: Int? = nil
-  var cmuxTab: String? = nil
+  var resume: String? = nil
 
   static var trackerHome: String {
     ProcessInfo.processInfo.environment["TRACKER_HOME"]
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".tracker").path
   }
-  static func runningInCmux(_ id: Int) -> Bool {
+  static func runningInCmux(_ id: String) -> Bool {
     let path = URL(fileURLWithPath: trackerHome).appendingPathComponent("cmux-\(id).lock")
     guard let handle = try? FileHandle(forReadingFrom: path) else { return false }
     defer { try? handle.close() }
@@ -409,7 +407,7 @@ struct TerminalSession {
   }
 
   // Terminal opens an owner-only, single-use script. Never evaluate message content.
-  func command(cmux: URL? = nil) throws -> URL {
+  func command() throws -> URL {
     let fm = FileManager.default
     var isFolder: ObjCBool = false
     guard fm.fileExists(atPath: directory.path, isDirectory: &isFolder), isFolder.boolValue else {
@@ -427,22 +425,11 @@ struct TerminalSession {
       throw TrackerFailure("Choose a different session objective.")
     }
     let quote = Self.quote
-    var rename = ""
-    if let cmux, let cmuxTab {
-      // cmux applies the initial shell title asynchronously. Target only our own surface.
-      rename = """
-        if [[ -n "$CMUX_WORKSPACE_ID" && -n "$CMUX_SURFACE_ID" ]]; then
-          /bin/sleep 0.6
-          \(quote(cmux.path)) rename-tab --workspace "$CMUX_WORKSPACE_ID" --surface "$CMUX_SURFACE_ID" \(quote(cmuxTab)) >/dev/null || true
-        fi
-        """
-    }
     let script = """
       #!/bin/zsh -f
       /bin/rm -f -- "$0"
       export TRACKER_HOME=\(quote(home))
       export PATH=\(quote(Self.searchPath))
-      \(rename)
       cd -- \(quote(directory.path)) || exit 1
       exec \(args.map(quote).joined(separator: " "))
       """
@@ -458,51 +445,127 @@ struct TerminalSession {
 }
 
 struct CmuxPlan {
-  struct Tab: Identifiable {
+  struct Workspace: Identifiable {
     let topic: Topic
     let session: TerminalSession
-    let savedID: Int?
+    let savedID: String?
     let missing: Bool
-    var id: Int { topic.id }
+    var id: String { topic.id }
   }
   struct Group: Identifiable {
     let name: String
-    let tabs: [Tab]
-    var id: String { name }
+    let workspaces: [Workspace]
+    let id: String
   }
   let groups: [Group]
-  var tabs: [Tab] { groups.flatMap(\.tabs) }
+  var workspaces: [Workspace] { groups.flatMap(\.workspaces) }
 
   init(
     data: WorkspaceData, executable: URL, assistant: Assistant, fallback: String,
-    automatic: Bool = false, excludedRecords: Set<Int> = [],
+    automatic: Bool = false, excludedRecords: Set<String> = [],
     defaults: UserDefaults = .standard
   ) {
     let tree = TopicOutline(
       topics: data.topics, areas: data.areas, retired: false, query: "", folded: [])
     groups = tree.groups.compactMap { group in
-      let tabs = group.rows.map { row in
+      let workspaces = group.rows.map { row in
         let t = row.topic
         let latest = t.conversations.first { automatic || $0.assistant == assistant.binary }
         let saved = latest.flatMap { excludedRecords.contains($0.id) ? nil : $0 }
         let agent = Assistant.allCases.first { $0.binary == saved?.assistant } ?? assistant
-        let preferred = SessionFolders(workspace: data.name, topic: t.id, defaults: defaults)
-          .preferred
+        let preferred = SessionFolders(
+          workspace: data.name, topic: t.legacy_folder ?? t.id, defaults: defaults
+        )
+        .preferred
         let path = saved?.directory ?? (preferred.isEmpty ? fallback : preferred)
         let session = TerminalSession(
           executable: executable, directory: URL(fileURLWithPath: path.isEmpty ? "/" : path),
-          workspace: data.name, topic: t.id, objective: "", assistant: agent, resume: saved?.id,
-          cmuxTab: "#\(t.id) " + t.title)
-        return Tab(topic: t, session: session, savedID: latest?.id, missing: path.isEmpty)
+          workspace: data.name, topic: t.id, objective: "", assistant: agent, resume: saved?.id)
+        return Workspace(topic: t, session: session, savedID: latest?.id, missing: path.isEmpty)
       }
-      return tabs.isEmpty ? nil : Group(name: data.name + " · " + group.area.name, tabs: tabs)
+      return workspaces.isEmpty
+        ? nil
+        : Group(
+          name: data.name + " · " + group.area.path, workspaces: workspaces,
+          id: "tracker:" + data.name + ":"
+            + (group.area.id.isEmpty ? "uncategorized" : group.area.id))
     }
   }
 
-  static func layout(_ files: [URL]) throws -> String {
-    let surfaces = files.map { ["type": "terminal", "command": TerminalSession.quote($0.path)] }
-    return String(
-      decoding: try JSONSerialization.data(withJSONObject: ["pane": ["surfaces": surfaces]]),
-      as: UTF8.self)
+  // Prepare all scripts before creating any groups. Once cmux accepts a
+  // workspace, its terminal owns the script even if a later launch fails.
+  @MainActor
+  func launch(
+    selected: Set<String>,
+    run: ([String]) async throws -> Data,
+    opened: (String) -> Void
+  ) async throws {
+    var pending = [String: URL]()
+    defer {
+      for url in pending.values { try? FileManager.default.removeItem(at: url) }
+    }
+    for job in workspaces where selected.contains(job.id) && !TerminalSession.runningInCmux(job.id)
+    {
+      let agent = job.session.assistant
+      guard TerminalSession.locate(agent.binary) != nil else {
+        throw TrackerFailure("Install " + agent.rawValue + " first.")
+      }
+      guard !job.missing else { throw TrackerFailure("Choose a working folder.") }
+      pending[job.id] = try job.session.command()
+    }
+    guard !pending.isEmpty else {
+      throw TrackerFailure("The selected topics are already running.")
+    }
+    for group in groups {
+      let jobs = group.workspaces.filter { pending[$0.id] != nil }
+      guard !jobs.isEmpty else { continue }
+      let response = try await run([
+        "--json", "workspace-group", "create", "--name", group.name, "--external-id", group.id,
+      ])
+      let ref = try Self.groupRef(response)
+      for job in jobs {
+        guard let file = pending[job.id] else { continue }
+        _ = try await run([
+          "new-workspace", "--group", ref, "--group-placement", "end",
+          "--name", job.topic.title, "--focus", "false",
+          "--cwd", job.session.directory.path, "--command", TerminalSession.quote(file.path),
+        ])
+        pending.removeValue(forKey: job.id)
+        opened(job.id)
+      }
+    }
+  }
+
+  static func groupRef(_ data: Data) throws -> String {
+    struct Response: Decodable {
+      struct Group: Decodable { let ref: String }
+      let group: Group
+    }
+    if let ref = try? JSONDecoder().decode(Response.self, from: data).group.ref,
+      ref.hasPrefix("workspace_group:")
+    {
+      return ref
+    }
+    throw TrackerFailure("cmux did not return a workspace group reference.")
+  }
+}
+
+extension SessionTerminal {
+  @discardableResult
+  static func openCmux(_ app: URL, _ args: [String]) async throws -> Data {
+    let process = Process()
+    process.executableURL = app
+    process.arguments = args
+    let output = Pipe()
+    process.standardOutput = output
+    try process.run()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    guard process.terminationStatus == 0 else {
+      throw TrackerFailure(
+        "Could not open the session. Check that cmux is running, supports workspace groups and allows external CLI access."
+      )
+    }
+    return data
   }
 }

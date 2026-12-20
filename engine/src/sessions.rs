@@ -34,12 +34,19 @@ impl Session<'_> {
             "expected absolute directory"
         );
         self.db().one(
-            "insert into conversation(workspace,topic,assistant,directory,session_id)
-             values(?,?,?,?,lower(?))
+            "insert into conversation(id,workspace,topic,assistant,directory,session_id)
+             values(?,?,?,?,?,lower(?))
              on conflict(assistant,session_id) do update set last_used=current_timestamp
              where conversation.workspace=excluded.workspace and conversation.topic=excluded.topic
                and conversation.directory=excluded.directory returning *",
-            &[self.workspace, topic, assistant, directory, session],
+            &[
+                &crate::new_id(),
+                self.workspace,
+                topic,
+                assistant,
+                directory,
+                session,
+            ],
         )
     }
 

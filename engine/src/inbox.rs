@@ -27,8 +27,8 @@ impl Session<'_> {
                 }
             }
             let entry = self.db().one(
-                "insert into inbox(workspace,kind,value,annotation) values(?,?,?,?) returning *",
-                &[self.workspace, kind, value, annotation],
+                "insert into inbox(id,workspace,kind,value,annotation) values(?,?,?,?,?) returning *",
+                &[&crate::new_id(),self.workspace, kind, value, annotation],
             )?;
             Ok(json!({"created":true,"entry":entry}))
         })
@@ -51,20 +51,20 @@ impl Session<'_> {
                 &[self.workspace, id],
             ).context("inbox entry unavailable")?;
             let topic = if create {
-                self.create(destination, "")?
+                self.insert_topic(destination, "")?
             } else {
                 self.topic(destination)?
             };
             ensure!(topic["retired_at"].is_null(), "select an active topic");
-            let topic_id = topic["id"].to_string();
+            let topic_id = topic["id"].as_str().unwrap();
             let item = self.add(
-                &topic_id,
+                topic_id,
                 entry["kind"].as_str().context("missing kind")?,
                 entry["value"].as_str().context("missing value")?,
                 entry["annotation"].as_str().context("missing annotation")?,
             )?;
             self.db().query("update inbox set topic=? where workspace=? and id=?",
-                &[&topic_id,self.workspace,id])?;
+                &[topic_id,self.workspace,id])?;
             Ok(json!({"topic":topic,"item":item}))
         })
     }

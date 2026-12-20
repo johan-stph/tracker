@@ -14,9 +14,10 @@ tracker [-w NAME] [--json] COMMAND
   rename ID TITLE
   handover ID REVISION TEXT             save only if the revision matches
   list [--all]                          include retired topics
-  area list | area create NAME | area rename ID NAME | area remove ID
-  create TITLE [--parent ID | --area ID]
-  move ID --area ID | --parent ID | --ungrouped
+  area list | area create NAME [--parent AREA_ID] | area rename ID NAME | area remove ID
+  area move ID --parent AREA_ID | --root
+  create TITLE [--area ID]
+  move ID --area ID | --ungrouped
   track POINTER [TITLE]                 find or create by reference
   search TEXT [--all-workspaces]        includes retired topics
   show ID [--history]                   alias: context
