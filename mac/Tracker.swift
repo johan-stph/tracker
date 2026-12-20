@@ -82,27 +82,87 @@ extension SessionTerminal {
   }
 }
 
+struct ShortcutRows: View {
+  var body: some View {
+    let rows = [
+      ("Inbox / Quick capture", "⌘I  /  ⇧⌘I"), ("New workspace", "⇧⌘N"), ("New topic", "⌘N"),
+      ("Search topics", "⌘F"),
+      ("Switch workspace", "⌘1 – ⌘9"), ("Previous / next topic", "⌥↑  /  ⌥↓"),
+      ("Active / Pending / Retired", "⌥1 – ⌥3"), ("Context / Pending / Connections", "⌥⌘1 – ⌥⌘3"),
+      ("Edit handover", "⇧⌘E"), ("Add context", "⇧⌘A"), ("Start session", "⌘↩"), ("Refresh", "⌘R"),
+      ("Settings", "⌘,"), ("Toggle sidebar", "⌃⌘S"), ("Keyboard shortcuts", "⌘/"),
+    ]
+    ForEach(rows.indices, id: \.self) { i in
+      HStack {
+        Text(rows[i].0)
+        Spacer()
+        Text(rows[i].1).font(.system(size: 13, weight: .medium))
+          .padding(.horizontal, 8).padding(.vertical, 3).background(
+            accent.opacity(0.07), in: .rect(cornerRadius: 5))
+      }
+    }
+  }
+}
+
+struct LaunchOptions: View {
+  @Binding var assistant: Assistant
+  @Binding var terminal: SessionTerminal
+
+  var body: some View {
+    Picker(selection: $assistant) {
+      ForEach(Assistant.allCases, id: \.self) { Text($0.rawValue) }
+    } label: {
+      Label("Assistant", systemImage: "sparkles")
+    }
+    Picker(selection: $terminal) {
+      ForEach(SessionTerminal.allCases, id: \.self) { Text($0.rawValue) }
+    } label: {
+      Label("Terminal", systemImage: "terminal")
+    }
+  }
+}
+
 struct SessionSettings: View {
   @AppStorage("assistant") var assistant = Assistant.codex
   @AppStorage("terminal") var terminal = SessionTerminal.terminal
 
   var body: some View {
-    Form {
-      Picker("Coding assistant", selection: $assistant) {
-        ForEach(Assistant.allCases, id: \.self) { Text($0.rawValue) }
+    TabView {
+      Tab("Sessions", systemImage: "terminal") {
+        Form {
+          Section {
+            LaunchOptions(assistant: $assistant, terminal: $terminal)
+          } header: {
+            Text("Session defaults")
+          } footer: {
+            Text("You can change either choice when starting a session.")
+          }
+          Section("Working folders") {
+            Label {
+              Text(
+                "In Start session, choose a folder and open Folder defaults to save it for a workspace or topic. Topic folders take priority."
+              )
+              .fixedSize(horizontal: false, vertical: true)
+            } icon: {
+              Image(systemName: "folder")
+            }
+          }
+        }.formStyle(.grouped)
       }
-      Picker("Terminal", selection: $terminal) {
-        ForEach(SessionTerminal.allCases, id: \.self) { Text($0.rawValue) }
+      Tab("Shortcuts", systemImage: "keyboard") {
+        ScrollView {
+          VStack(spacing: 12) { ShortcutRows() }.padding(22)
+        }
       }
-      Text("Set workspace and topic folders in Start session.")
-        .font(.callout).foregroundStyle(.secondary)
-    }.padding(24).frame(width: 400).fixedSize(horizontal: false, vertical: true)
+    }.frame(width: 480, height: 320).tint(accent)
   }
 }
 
 struct Panel: View {
-  @AppStorage("assistant") var assistant = Assistant.codex
-  @AppStorage("terminal") var terminal = SessionTerminal.terminal
+  @AppStorage("assistant") var defaultAssistant = Assistant.codex
+  @AppStorage("terminal") var defaultTerminal = SessionTerminal.terminal
+  @State var assistant = Assistant.codex
+  @State var terminal = SessionTerminal.terminal
   @State var folderNote = ""
   var folders: SessionFolders {
     SessionFolders(workspace: workspace, topic: filter == 3 ? nil : selected)
@@ -276,6 +336,8 @@ struct Panel: View {
   func present(_ name: String, _ text: String = "") {
     subject = ""
     if name == "Start session" {
+      assistant = defaultAssistant
+      terminal = defaultTerminal
       resetDirectory()
     }
     sheet = name
@@ -350,7 +412,7 @@ struct Panel: View {
         active ? lilac : .white.opacity(hover == name ? 0.16 : 0.06), in: .rect(cornerRadius: 12)
       )
       .overlay(alignment: .leading) {
-        if active { Capsule().fill(lilac).frame(width: 3, height: 22).offset(x: -12) }
+        if active { Capsule().fill(lilac).frame(width: 3, height: 22).offset(x: -21) }
       }
     }.onHover { hover = $0 ? name : "" }
       .help(name.capitalized + " workspace" + (i < 9 ? "  ⌘\(i+1)" : "")).accessibilityLabel(name)
@@ -416,7 +478,7 @@ struct Panel: View {
             }.onHover { hover = $0 ? "+" : "" }.help("New workspace  ⇧⌘N")
               .accessibilityLabel("New workspace").keyboardShortcut(
                 "n", modifiers: [.command, .shift])
-          }.frame(width: 62)
+          }.frame(width: 80)
         }.scrollIndicators(.hidden)
           .onChange(of: workspace) { _, name in reader.scrollTo(name) }
       }
@@ -428,33 +490,17 @@ struct Panel: View {
           .frame(width: 38, height: 38)
       }.keyboardShortcut("/").help("Keyboard shortcuts  ⌘/").accessibilityLabel(
         "Keyboard shortcuts")
-    }.foregroundStyle(.white.opacity(0.8)).padding(.vertical, 14).frame(width: 62).background(
-      graphite)
+    }.foregroundStyle(.white.opacity(0.8)).padding(.vertical, 14).frame(width: 80).background(
+      graphite.ignoresSafeArea())
   }
   var shortcuts: some View {
-    let rows = [
-      ("Inbox / Quick capture", "⌘I  /  ⇧⌘I"), ("New workspace", "⇧⌘N"), ("New topic", "⌘N"),
-      ("Search topics", "⌘F"),
-      ("Switch workspace", "⌘1 – ⌘9"), ("Previous / next topic", "⌥↑  /  ⌥↓"),
-      ("Active / Pending / Retired", "⌥1 – ⌥3"), ("Context / Pending / Connections", "⌥⌘1 – ⌥⌘3"),
-      ("Edit handover", "⇧⌘E"), ("Add context", "⇧⌘A"), ("Start session", "⌘↩"), ("Refresh", "⌘R"),
-      ("Settings", "⌘,"), ("Toggle sidebar", "⌃⌘S"), ("Keyboard shortcuts", "⌘/"),
-    ]
     return VStack(spacing: 12) {
       HStack {
         Text("Keyboard shortcuts").font(.title2.bold())
         Spacer()
         Button("Done") { sheet = "" }.keyboardShortcut(.cancelAction)
       }.padding(.bottom, 6)
-      ForEach(rows.indices, id: \.self) { i in
-        HStack {
-          Text(rows[i].0)
-          Spacer()
-          Text(rows[i].1).font(.system(size: 13, weight: .medium))
-            .padding(.horizontal, 8).padding(.vertical, 3).background(
-              accent.opacity(0.07), in: .rect(cornerRadius: 5))
-        }
-      }
+      ShortcutRows()
     }.padding(24).frame(width: 420)
   }
   var navigation: some View {
@@ -482,23 +528,28 @@ struct Panel: View {
       }
     }.padding(12)
   }
+  var newTopicButton: some View {
+    Button {
+      present("New topic")
+    } label: {
+      Label("New topic", systemImage: "plus")
+        .font(.system(size: 13, weight: .semibold))
+        .padding(.horizontal, 10).frame(height: 30)
+        .foregroundStyle(accent)
+        .background(accent.opacity(hover == "New topic" ? 0.16 : 0.085), in: .rect(cornerRadius: 8))
+        .contentShape(Rectangle())
+    }
+    .onHover { hover = $0 ? "New topic" : "" }
+    .help("New topic  ⌘N")
+  }
   var sidebar: some View {
     VStack(spacing: 0) {
       HStack {
-        VStack(alignment: .leading, spacing: 3) {
-          small("Workspace")
-          Text(workspace.capitalized).font(.system(size: 21, weight: .semibold)).tracking(-0.45)
-            .lineLimit(1)
-        }
-        Spacer()
-        Button {
-          present("New topic")
-        } label: {
-          icon("plus", ink).frame(width: 29, height: 29).background(
-            .white, in: .rect(cornerRadius: 8)
-          ).overlay(RoundedRectangle(cornerRadius: 8).stroke(line))
-        }.help("New topic  ⌘N")
-      }.padding(.horizontal, 20).padding(.vertical, 16)
+        Text(workspace.capitalized).font(.system(size: 20, weight: .semibold)).tracking(-0.45)
+          .lineLimit(1).help(workspace)
+        Spacer(minLength: 4)
+        newTopicButton.fixedSize()
+      }.padding(.leading, 20).padding(.trailing, 15).frame(height: 68)
       HStack {
         icon("magnifyingglass")
         TextField(filter == 3 ? "Search inbox" : "Search topics", text: $query).focused($searching)
@@ -568,7 +619,7 @@ struct Panel: View {
           icon("arrow.clockwise")
         }.help("Refresh  ⌘R")
       }.padding(15)
-    }.frame(width: 280).background(Color(red: 0.966, green: 0.967, blue: 0.976))
+    }.frame(width: 280).background(Color(red: 0.966, green: 0.967, blue: 0.976).ignoresSafeArea())
   }
   func review(_ entry: Entry, accept: Bool) {
     commit([accept ? "approve" : "reject", String(entry.id)]) { _ in
@@ -1019,61 +1070,90 @@ struct Panel: View {
     let title = subject.trimmingCharacters(in: .whitespacesAndNewlines)
     let objective = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     return VStack(alignment: .leading, spacing: 18) {
-      Label("Start session", systemImage: "play.fill").font(.title2.bold())
+      HStack(spacing: 12) {
+        Image(systemName: "terminal").font(.title2).foregroundStyle(accent)
+          .frame(width: 42, height: 42).background(
+            accent.opacity(0.09), in: .rect(cornerRadius: 12))
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Start session").font(.title2.bold())
+          Text(
+            fromInbox
+              ? "New topic from Inbox · " + workspace.capitalized
+              : "\(workspace.capitalized)  /  #\(selected)  ·  \(topic.title)"
+          )
+          .foregroundStyle(muted).lineLimit(2)
+        }
+      }
       if fromInbox {
-        Text("Create a topic in " + workspace.capitalized + " from this inbox item.")
-        TextField("Topic title", text: $subject).textFieldStyle(.roundedBorder)
-      } else {
-        Text(workspace.capitalized + "  /  #" + String(selected) + "  /  " + topic.title)
-          .fontWeight(.medium)
+        TextField("Topic title", text: $subject).textFieldStyle(.roundedBorder).controlSize(.large)
       }
-      TextField(
-        "What should \(assistant.rawValue) work on? (optional)", text: $draft, axis: .vertical
-      )
-      .lineLimit(3...6).textFieldStyle(.roundedBorder)
-      HStack {
-        Label(directory.isEmpty ? "Choose a working folder" : directory, systemImage: "folder")
-          .lineLimit(1).truncationMode(.middle).help(directory)
-        Spacer()
-        Button("Choose…") { chooseDirectory() }
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Objective").fontWeight(.semibold)
+          Text("Optional").foregroundStyle(muted).font(.callout)
+        }
+        TextField("What should \(assistant.rawValue) work on?", text: $draft, axis: .vertical)
+          .lineLimit(3...5).textFieldStyle(.plain).padding(12)
+          .background(.white, in: .rect(cornerRadius: 10))
+          .overlay(RoundedRectangle(cornerRadius: 10).stroke(line))
       }
-      HStack {
-        Menu("Folder defaults") {
-          Button("Use for \(workspace)") {
-            folders.setWorkspace(directory)
-            folderNote = "Workspace default saved"
-          }
-          .disabled(directory.isEmpty)
-          if !fromInbox {
-            Button("Use for topic #\(selected)") {
-              folders.setTopic(directory)
-              folderNote = "Topic default saved"
+      VStack(alignment: .leading, spacing: 8) {
+        HStack {
+          Text("Working folder").fontWeight(.semibold)
+          Spacer()
+          Menu("Folder defaults") {
+            Button("Use for \(workspace)") {
+              folders.setWorkspace(directory)
+              folderNote = "Workspace default saved"
             }
             .disabled(directory.isEmpty)
-            Button("Clear topic default") {
-              folders.setTopic(nil)
+            if !fromInbox {
+              Button("Use for topic #\(selected)") {
+                folders.setTopic(directory)
+                folderNote = "Topic default saved"
+              }
+              .disabled(directory.isEmpty)
+              Button("Clear topic default") {
+                folders.setTopic(nil)
+                resetDirectory()
+              }
+              .disabled(folders.topicPath == nil)
+            }
+            Button("Clear workspace default") {
+              folders.setWorkspace(nil)
               resetDirectory()
             }
-            .disabled(folders.topicPath == nil)
+            .disabled(folders.workspacePath == nil)
+          }.menuStyle(.borderlessButton).fixedSize()
+        }
+        HStack(spacing: 10) {
+          icon("folder", accent)
+          VStack(alignment: .leading, spacing: 2) {
+            Text(directory.isEmpty ? "Choose a folder to continue" : directory)
+              .lineLimit(1).truncationMode(.middle).help(directory)
+            if !folderNote.isEmpty { Text(folderNote).font(.caption).foregroundStyle(muted) }
           }
-          Button("Clear workspace default") {
-            folders.setWorkspace(nil)
-            resetDirectory()
-          }
-          .disabled(folders.workspacePath == nil)
-        }.fixedSize()
-        Text(folderNote).font(.callout).foregroundStyle(muted)
+          Spacer()
+          Button(directory.isEmpty ? "Choose…" : "Change…") { chooseDirectory() }
+        }.padding(.horizontal, 12).frame(height: 54)
+          .background(.white, in: .rect(cornerRadius: 10))
+          .overlay(RoundedRectangle(cornerRadius: 10).stroke(line))
       }
-      Text("Opens \(assistant.rawValue) in \(terminal.rawValue).")
-        .foregroundStyle(muted)
+      VStack(alignment: .leading, spacing: 8) {
+        Text("For this session").fontWeight(.semibold)
+        HStack(spacing: 18) {
+          LaunchOptions(assistant: $assistant, terminal: $terminal)
+        }
+      }
+      Divider()
       HStack {
         Spacer()
         Button("Cancel") { sheet = "" }.keyboardShortcut(.cancelAction)
         Button(fromInbox ? "Create topic and start" : "Start session") { launch(title, objective) }
           .keyboardShortcut(.defaultAction).disabled(
             directory.isEmpty || (fromInbox && title.isEmpty))
-      }
-    }.padding(26).frame(width: 510)
+      }.controlSize(.large)
+    }.padding(24).frame(width: 540).tint(accent)
   }
   var editor: some View {
     VStack(alignment: .leading, spacing: 18) {
@@ -1120,28 +1200,35 @@ struct Panel: View {
       }
     }.padding(26).frame(width: 460)
   }
+  @ViewBuilder
+  private var mainContent: some View {
+    if data == nil {
+      startup
+    } else if filter == 3 {
+      inboxDetail
+    } else if visible.contains(where: { $0.id == selected }) {
+      detail.id(selected)
+    } else {
+      VStack(spacing: 14) {
+        Image(systemName: "square.stack.3d.up").font(.largeTitle).foregroundStyle(accent)
+        Text(workspace.capitalized).font(.title.bold())
+        Text(scoped.isEmpty ? "Create your first topic in this workspace." : "No matching topics")
+          .foregroundStyle(muted)
+        newTopicButton
+      }.frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+  }
+
   var body: some View {
     HStack(spacing: 0) {
+      // Only the workspace rail needs clearance for the window controls.
       rail
       if !collapsed {
-        sidebar.transition(.move(edge: .leading).combined(with: .opacity))
-        Divider()
+        sidebar.ignoresSafeArea(.container, edges: .top)
+          .transition(.move(edge: .leading).combined(with: .opacity))
+        Divider().ignoresSafeArea(.container, edges: .top)
       }
-      if data == nil {
-        startup
-      } else if filter == 3 {
-        inboxDetail
-      } else if visible.contains(where: { $0.id == selected }) {
-        detail.id(selected)
-      } else {
-        VStack(spacing: 14) {
-          Image(systemName: "square.stack.3d.up").font(.largeTitle).foregroundStyle(accent)
-          Text(workspace.capitalized).font(.title.bold())
-          Text(scoped.isEmpty ? "Create your first topic in this workspace." : "No matching topics")
-            .foregroundStyle(muted)
-          Button("New topic  ⌘N") { present("New topic") }.buttonStyle(.borderedProminent)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-      }
+      mainContent.ignoresSafeArea(.container, edges: .top)
     }.foregroundStyle(ink).buttonStyle(.plain).tint(accent).background(.white)
       .frame(minWidth: collapsed ? 730 : 980, minHeight: 610)
       .onChange(of: filter) { _, new in
@@ -1338,7 +1425,9 @@ struct TrackerDesktop: App {
   var body: some Scene {
     Window("Tracker", id: "tracker") {
       Panel().onAppear { NSApp.activate(ignoringOtherApps: true) }
-    }.defaultSize(width: 1140, height: 815).commands { TrackerCommands() }
+    }.windowStyle(.hiddenTitleBar).defaultSize(width: 1140, height: 815).commands {
+      TrackerCommands()
+    }
     Settings { SessionSettings() }
   }
 }
