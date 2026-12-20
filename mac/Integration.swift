@@ -57,6 +57,35 @@ struct Integration {
     } catch { precondition(error.localizedDescription.contains("handover changed")) }
   }
 
+  static func testAreas(_ store: TrackerStore) async throws {
+    let w = "tracker"
+    try await store.change(w, ["area", "", "UI"])
+    try await store.change(w, ["create", "Settings", "", "1"])
+    try await store.change(w, ["create", "Appearance", "3", ""])
+    try await store.change(w, ["create", "Contrast", "4", ""])
+    let snapshot = try await store.load(w)[w]!
+    func outline(_ query: String, _ folded: Set<String>) -> TopicOutline {
+      TopicOutline(
+        topics: snapshot.topics, areas: snapshot.areas, retired: false, query: query, folded: folded
+      )
+    }
+    precondition(outline("", []).groups[0].rows.map(\.depth) == [0, 1, 2])
+    precondition(outline("", ["a1"]).groups[0].rows.isEmpty)
+    precondition(outline("", ["t3"]).navigable.map(\.id) == [3, 2])
+    let search = outline("contrast", ["a1", "t3"])
+    precondition(search.groups.count == 1 && search.groups[0].rows.map(\.id) == [3, 4, 5])
+    precondition(search.navigable.map(\.id) == [5])
+    try await store.change(w, ["retire", "3"])
+    let updated = try await store.load(w)[w]!
+    let active = TopicOutline(
+      topics: updated.topics, areas: updated.areas, retired: false, query: "", folded: [])
+    precondition(active.groups[0].rows.map(\.id) == [4, 5])
+    try await store.change(w, ["move", "4", "", ""])
+    try await store.change(w, ["removeArea", "1"])
+    let final = try await store.load(w)[w]!
+    precondition(final.areas.isEmpty && final.topics.first { $0.id == 5 }?.parent == 4)
+  }
+
   static func main() async throws {
     let fm = FileManager.default
     let env = ProcessInfo.processInfo.environment
@@ -109,6 +138,7 @@ struct Integration {
     let two = after.topics.first { $0.id == 2 }!
     precondition(two.related[1] == "blocked-by" && two.entries.first?.caption == "Sample subject")
     try await testCache(store, helper: helper)
+    try await testAreas(store)
     let folder = URL(fileURLWithPath: root).appendingPathComponent("Sam's project")
     try fm.createDirectory(at: folder, withIntermediateDirectories: false)
     let objective = "Sam's check $(echo wrong)\nLine two — $HOME"

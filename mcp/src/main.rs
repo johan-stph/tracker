@@ -9,6 +9,20 @@ use tracker_engine::{Session, Store, home};
 fn tools() -> Value {
     let mut out = vec![];
     for (name, description, required, optional) in [
+        ("areas", "List areas for organizing this workspace", "", ""),
+        ("create_area", "Create a named area", "name", ""),
+        (
+            "create_topic",
+            "Create a topic under a parent or in an area",
+            "title",
+            "area parent",
+        ),
+        (
+            "move_topic",
+            "Move a branch to a parent or area, or set ungrouped to true",
+            "id",
+            "area parent ungrouped",
+        ),
         ("topics", "List active topics in this workspace", "", ""),
         (
             "search",
@@ -48,7 +62,8 @@ fn tools() -> Value {
         {
             props[key] = match key {
                 "revision" => json!({"type":"integer","minimum":0}),
-                "id" => json!({"type":"integer","minimum":1}),
+                "ungrouped" => json!({"type":"boolean"}),
+                "area" | "parent" | "id" => json!({"type":"integer","minimum":1}),
                 "kind" => {
                     json!({"type":"string","enum":["ref","file","account","repo","note","retire-item"]})
                 }
@@ -72,7 +87,27 @@ fn call(s: &Session, name: &str, a: &Value) -> Result<Value> {
             .context("expected numeric id")
             .map(|v| v.to_string())
     };
+    let location = |key: &str| -> Result<String> {
+        match a.get(key) {
+            None => Ok(String::new()),
+            Some(v) => Ok(v
+                .as_u64()
+                .filter(|n| *n > 0)
+                .context("expected positive location ID")?
+                .to_string()),
+        }
+    };
     match name {
+        "areas" => s.areas(),
+        "create_area" => s.save_area("", text("name")?),
+        "create_topic" => s.create_in(text("title")?, &location("parent")?, &location("area")?),
+        "move_topic" => {
+            let (parent, area) = (location("parent")?, location("area")?);
+            if (area.is_empty() && parent.is_empty()) != (a["ungrouped"] == true) {
+                bail!("Choose an area, parent or ungrouped")
+            }
+            s.move_topic(&id()?, &parent, &area)
+        }
         "topics" => s.list(false),
         "search" => s.search(text("query")?, false),
         "context" => s.context(&id()?, false),

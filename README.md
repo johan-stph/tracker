@@ -20,6 +20,25 @@ You can copy the entire app to Applications. This local build is ad hoc signed.
 - Agent updates save immediately. Use the item menu to edit context or the trash button to delete it. Open **History** to restore deleted topic items, workspace defaults or previous handovers. Restoring a workspace default affects the whole workspace. Open Connections to link topics.
 - Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with simulated Codex and Claude Code executables. Run `cargo test --workspace --locked` for the Rust tests.
 
+## Areas and subtopics
+
+Use **New area** at the bottom of the sidebar to create groups such as UI, Core Logic and Infrastructure. Click **+** beside an area to create a topic there. Right-click a topic for **New subtopic** or **Move topic**. Drag a topic onto a folder to make it a top-level topic in that area, or onto another topic to nest it. The entire branch moves together.
+
+Tracker remembers collapsed branches per workspace. Search temporarily expands paths to matching topics. Option–Up and Option–Down follow the visible results. Active children remain visible if their parent is retired. Removing an area puts its topics in Uncategorized and preserves their hierarchy.
+
+```sh
+tracker -w work area create "UI"
+tracker -w work area list
+# Substitute the IDs returned by the preceding commands
+tracker -w work create "Settings redesign" --area 1
+tracker -w work create "Appearance" --parent 7
+tracker -w work move 8 --area 1
+tracker -w work move 8 --parent 7
+tracker -w work move 8 --ungrouped
+```
+
+The MCP tools `areas`, `create_area`, `create_topic` and `move_topic` use the same workspace and topic IDs.
+
 ## Install
 
 ### Cargo
