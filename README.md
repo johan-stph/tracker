@@ -39,6 +39,18 @@ tracker -w work move 8 --ungrouped
 
 The MCP tools `areas`, `create_area`, `create_topic` and `move_topic` use the same workspace and topic IDs.
 
+## Batch sessions and resume
+
+In the sidebar, click **cmux** for a workspace preview or choose **Start area in cmux** in an area menu. Review the selected topics, assistant and working folders before opening tabs. Each selected area gets its own new cmux workspace. Each selected active topic gets one terminal. New sessions send the default Tracker objective and can consume assistant usage. Separate worktrees are recommended for simultaneous edits to the same repository.
+
+- Tracker skips running topics launched through this version of Tracker in cmux. It does not detect independently launched agents.
+- **Auto** resumes the most recent saved conversation on each topic with its original assistant. Fresh sessions use your default assistant. Pick Codex or Claude Code to limit the batch to one assistant.
+- **Resume all saved conversations** toggles every eligible row. Uncheck **Resume** on an individual topic to start it fresh while keeping its tab selected. The left checkbox controls whether the tab opens. Choices reset when the preview reopens.
+- With resume enabled, each topic uses the latest recorded conversation for the chosen assistant in its original folder. A topic without a matching record starts fresh. The preview marks these **New**. Topic and workspace defaults take precedence over the fallback folder for new sessions.
+- To choose a specific record or start fresh, open **Start session** on an individual topic. From the CLI, run `tracker -w work sessions 7` and use the returned record ID in `tracker -w work start --assistant codex 7 --resume 3` from the saved directory.
+- Tracker stores local session metadata, including provider IDs and paths, in its database and backups. Conversations stay with their provider. A saved ID requires the original provider history to remain available. A failed resume never silently starts a replacement.
+- Codex capture requires the first Tracker context read to receive the launch environment and CODEX_THREAD_ID. Claude Code uses a generated UUID saved after a successful exit. Forced termination can prevent capture. Existing conversations from earlier Tracker versions are not imported.
+
 ## Install
 
 ### Cargo

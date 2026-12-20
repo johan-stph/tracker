@@ -2,6 +2,7 @@
 mod areas;
 mod db;
 mod inbox;
+mod sessions;
 use anyhow::{Context, Result, bail, ensure};
 use db::Db;
 use serde_json::{Value, json};
@@ -92,9 +93,15 @@ impl Store {
                 &[],
             )?;
             // Additive extension: existing v1 clients can still open the store.
-            for stmt in concat!(include_str!("inbox.sql"), "\n", include_str!("areas.sql"))
-                .split(';')
-                .filter(|s| !s.trim().is_empty())
+            for stmt in concat!(
+                include_str!("inbox.sql"),
+                "\n",
+                include_str!("areas.sql"),
+                "\n",
+                include_str!("sessions.sql")
+            )
+            .split(';')
+            .filter(|s| !s.trim().is_empty())
             {
                 s.db.query(stmt, &[])?;
             }
@@ -201,6 +208,7 @@ impl Session<'_> {
             Ok(json!({
                 "workspace": self.workspace,
                 "areas": self.areas()?,
+                "conversations": self.conversations("")?,
                 "topics": self.db().query("select * from located_topic where workspace=? order by updated_at desc,id desc", w)?,
                 "items": self.db().query("select * from item where workspace=? and retired_at is null order by id desc", w)?,
                 "pending": self.pending("")?,

@@ -123,6 +123,10 @@ struct TopicOutline {
   }
 }
 
+struct Conversation: Decodable, Identifiable {
+  let id, topic: Int
+  let assistant, directory, last_used: String
+}
 struct Topic: Identifiable, Decodable {
   static let empty = Topic(
     id: 0, parent: nil, area_id: nil, area: nil, title: "", handover: "", updated_at: "",
@@ -135,6 +139,7 @@ struct Topic: Identifiable, Decodable {
   let retired_at: String?
   var retired: Bool { retired_at != nil }
   var age = ""
+  var conversations: [Conversation] = []
   var entries: [Entry] = []
   var deleted: [Entry] = []
   var handovers: [HandoverVersion] = []
@@ -152,6 +157,7 @@ struct Snapshot: Decodable {
   let areas: [Area]
   let topics: [Topic]
   let items, deleted, inbox, archived: [Record]
+  let conversations: [Conversation]
   let handovers: [HandoverVersion]
   let edges: [Edge]
 }
@@ -172,6 +178,7 @@ struct WorkspaceData {
     let items = Dictionary(grouping: data.items, by: \.topic)
     let deleted = Dictionary(grouping: data.deleted, by: \.topic)
     deletedShared = (deleted[nil] ?? []).map(Entry.init)
+    let conversations = Dictionary(grouping: data.conversations, by: \.topic)
     let handovers = Dictionary(grouping: data.handovers, by: \.topic)
     shared = (items[nil] ?? []).map(Entry.init)
     var links: [Int: [Int: String]] = [:]
@@ -193,6 +200,7 @@ struct WorkspaceData {
     relative.unitsStyle = .abbreviated
     topics = data.topics.map { input in
       var t = input
+      t.conversations = conversations[t.id] ?? []
       t.entries = (items[t.id] ?? []).map(Entry.init)
       t.deleted = (deleted[t.id] ?? []).map(Entry.init)
       t.handovers = handovers[t.id] ?? []
@@ -368,6 +376,19 @@ struct TerminalSession {
   let objective: String
 
   var assistant: Assistant = .codex
+  var resume: Int? = nil
+  var cmuxTab: String? = nil
+
+  static var trackerHome: String {
+    ProcessInfo.processInfo.environment["TRACKER_HOME"]
+      ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".tracker").path
+  }
+  static func runningInCmux(_ id: Int) -> Bool {
+    let path = URL(fileURLWithPath: trackerHome).appendingPathComponent("cmux-\(id).lock")
+    guard let handle = try? FileHandle(forReadingFrom: path) else { return false }
+    defer { try? handle.close() }
+    return flock(handle.fileDescriptor, LOCK_SH | LOCK_NB) != 0 && errno == EWOULDBLOCK
+  }
 
   static var searchPath: String {
     let home = FileManager.default.homeDirectoryForCurrentUser.path
@@ -388,30 +409,40 @@ struct TerminalSession {
   }
 
   // Terminal opens an owner-only, single-use script. Never evaluate message content.
-  func command() throws -> URL {
+  func command(cmux: URL? = nil) throws -> URL {
     let fm = FileManager.default
     var isFolder: ObjCBool = false
     guard fm.fileExists(atPath: directory.path, isDirectory: &isFolder), isFolder.boolValue else {
       throw TrackerFailure("Choose an existing working directory.")
     }
-    let home =
-      ProcessInfo.processInfo.environment["TRACKER_HOME"]
-      ?? fm.homeDirectoryForCurrentUser.appendingPathComponent(".tracker").path
+    let home = Self.trackerHome
+    let resumeArgs = resume.map { ["--resume", String($0)] } ?? []
     let args =
       [
         executable.path, "-w", workspace, "--json", "start", "--assistant", assistant.binary,
         String(topic),
       ]
-      + (objective.isEmpty ? [] : [objective])
+      + resumeArgs + (objective.isEmpty ? [] : [objective])
     guard !objective.utf8.contains(0), objective != "--dry-run" else {
       throw TrackerFailure("Choose a different session objective.")
     }
     let quote = Self.quote
+    var rename = ""
+    if let cmux, let cmuxTab {
+      // cmux applies the initial shell title asynchronously. Target only our own surface.
+      rename = """
+        if [[ -n "$CMUX_WORKSPACE_ID" && -n "$CMUX_SURFACE_ID" ]]; then
+          /bin/sleep 0.6
+          \(quote(cmux.path)) rename-tab --workspace "$CMUX_WORKSPACE_ID" --surface "$CMUX_SURFACE_ID" \(quote(cmuxTab)) >/dev/null || true
+        fi
+        """
+    }
     let script = """
       #!/bin/zsh -f
       /bin/rm -f -- "$0"
       export TRACKER_HOME=\(quote(home))
       export PATH=\(quote(Self.searchPath))
+      \(rename)
       cd -- \(quote(directory.path)) || exit 1
       exec \(args.map(quote).joined(separator: " "))
       """
@@ -423,5 +454,55 @@ struct TerminalSession {
       throw TrackerFailure("Could not prepare the Terminal session.")
     }
     return file
+  }
+}
+
+struct CmuxPlan {
+  struct Tab: Identifiable {
+    let topic: Topic
+    let session: TerminalSession
+    let savedID: Int?
+    let missing: Bool
+    var id: Int { topic.id }
+  }
+  struct Group: Identifiable {
+    let name: String
+    let tabs: [Tab]
+    var id: String { name }
+  }
+  let groups: [Group]
+  var tabs: [Tab] { groups.flatMap(\.tabs) }
+
+  init(
+    data: WorkspaceData, executable: URL, assistant: Assistant, fallback: String,
+    automatic: Bool = false, excludedRecords: Set<Int> = [],
+    defaults: UserDefaults = .standard
+  ) {
+    let tree = TopicOutline(
+      topics: data.topics, areas: data.areas, retired: false, query: "", folded: [])
+    groups = tree.groups.compactMap { group in
+      let tabs = group.rows.map { row in
+        let t = row.topic
+        let latest = t.conversations.first { automatic || $0.assistant == assistant.binary }
+        let saved = latest.flatMap { excludedRecords.contains($0.id) ? nil : $0 }
+        let agent = Assistant.allCases.first { $0.binary == saved?.assistant } ?? assistant
+        let preferred = SessionFolders(workspace: data.name, topic: t.id, defaults: defaults)
+          .preferred
+        let path = saved?.directory ?? (preferred.isEmpty ? fallback : preferred)
+        let session = TerminalSession(
+          executable: executable, directory: URL(fileURLWithPath: path.isEmpty ? "/" : path),
+          workspace: data.name, topic: t.id, objective: "", assistant: agent, resume: saved?.id,
+          cmuxTab: "#\(t.id) " + t.title)
+        return Tab(topic: t, session: session, savedID: latest?.id, missing: path.isEmpty)
+      }
+      return tabs.isEmpty ? nil : Group(name: data.name + " · " + group.area.name, tabs: tabs)
+    }
+  }
+
+  static func layout(_ files: [URL]) throws -> String {
+    let surfaces = files.map { ["type": "terminal", "command": TerminalSession.quote($0.path)] }
+    return String(
+      decoding: try JSONSerialization.data(withJSONObject: ["pane": ["surfaces": surfaces]]),
+      as: UTF8.self)
   }
 }

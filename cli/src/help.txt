@@ -28,7 +28,8 @@ tracker [-w NAME] [--json] COMMAND
   findings [ID]                         print local directory
   propose ID KIND VALUE [ANNOTATION]    optional legacy review queue
   pending [ID] | approve P... | reject P...
-  start [--assistant codex|claude] ID [OBJECTIVE] [--dry-run]  launch here (default codex)
+  sessions ID                          list saved conversations
+  start [--assistant codex|claude] ID [--resume RECORD] [OBJECTIVE] [--dry-run]  launch here (default codex)
   backup NEW_DIRECTORY                  snapshot all workspaces
   skill install                         install the embedded Codex skill
   completions bash|zsh
