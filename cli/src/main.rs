@@ -80,7 +80,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["completions", shell] => {
-            let words = "skill workspace inbox snapshot rename handover list track create search show context add retire-item link retire restore findings propose pending approve reject start backup completions";
+            let words = "skill workspace inbox snapshot rename handover list track create search show context add edit-item restore-item retire-item link retire restore findings propose pending approve reject start backup completions";
             match *shell {
                 "bash" => println!("complete -W '{words}' tracker"),
                 "zsh" => println!("compdef '_arguments \"1:command:({words})\"' tracker"),
@@ -111,7 +111,17 @@ fn run() -> Result<()> {
                     s.file_inbox(id, target, a[1] == "promote")?
                 }
                 ["inbox", "archive" | "restore", id] => s.archive_inbox(id, a[1] == "archive")?,
-                ["workspace", "show"] => s.context("", false)?,
+                ["workspace", "show"] | ["workspace", "show", "--history"] => {
+                    s.context("", a.len() == 3)?
+                }
+                ["workspace", "edit-item", item, value, ann @ ..] if ann.len() <= 1 => {
+                    s.edit_item("", item, value, ann.first().unwrap_or(&""))?
+                }
+                ["workspace", "restore-item", item] => s.restore_item("", item)?,
+                ["edit-item", id, item, value, ann @ ..] if !id.is_empty() && ann.len() <= 1 => {
+                    s.edit_item(id, item, value, ann.first().unwrap_or(&""))?
+                }
+                ["restore-item", id, item] if !id.is_empty() => s.restore_item(id, item)?,
                 ["workspace", "add", kind, v, ann @ ..] if ann.len() <= 1 => {
                     s.change("", kind, v, ann.first().unwrap_or(&""))?
                 }

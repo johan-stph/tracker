@@ -246,3 +246,51 @@ fn desktop_snapshot() {
     assert_eq!(snapshot["items"][0]["value"], "--json");
     assert_eq!(snapshot["pending"][0]["value"], "Review");
 }
+
+#[test]
+fn direct_save_history_and_scope() {
+    let t = Sandbox::new("direct");
+    t.ok(&["create", "Topic"]);
+    t.ok(&["create", "Other"]);
+    t.ok(&["workspace", "create", "work"]);
+    t.ok(&["workspace", "add", "repo", "old"]);
+    t.ok(&["workspace", "edit-item", "1", "new", "default"]);
+    t.ok(&["workspace", "retire-item", "1"]);
+    t.fail(&["-w", "work", "workspace", "restore-item", "1"]);
+    t.fail(&["restore-item", "1", "1"]);
+    assert_eq!(
+        t.ok(&["workspace", "show", "--history"])["shared"]["items"][0]["value"],
+        "new"
+    );
+    t.ok(&["workspace", "restore-item", "1"]);
+    t.ok(&["add", "1", "note", "original"]);
+    t.fail(&["edit-item", "2", "2", "wrong"]);
+    t.fail(&["edit-item", "1", "2", " "]);
+    t.ok(&["edit-item", "1", "2", "fixed", "caption"]);
+    t.ok(&["retire-item", "1", "2"]);
+    t.fail(&["edit-item", "1", "2", "hidden"]);
+    t.fail(&["restore-item", "2", "2"]);
+    assert_eq!(
+        t.ok(&["context", "1"])["local"]["items"],
+        serde_json::json!([])
+    );
+    let restored = t.ok(&["restore-item", "1", "2"]);
+    assert_eq!(restored["annotation"], "caption");
+    assert_eq!(restored["value"], "fixed");
+    t.fail(&["restore-item", "1", "2"]);
+    t.ok(&["handover", "1", "0", "first"]);
+    t.ok(&["add", "1", "handover", "next"]);
+    t.fail(&["handover", "1", "1", "stale"]);
+    t.ok(&["handover", "1", "2", ""]);
+    let history = t.ok(&["context", "1", "--history"]);
+    assert_eq!(history["topic"]["handover"], "");
+    assert_eq!(history["handovers"][0]["handover"], "next");
+    assert_eq!(history["handovers"][1]["handover"], "first");
+    t.ok(&["handover", "1", "3", "first"]);
+    assert!(t.ok(&["context", "1"]).get("handovers").is_none());
+    assert_eq!(
+        t.ok(&["context", "2", "--history"])["handovers"],
+        serde_json::json!([])
+    );
+    assert_eq!(t.ok(&["pending"]), serde_json::json!([]));
+}
