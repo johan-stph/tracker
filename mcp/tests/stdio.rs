@@ -19,7 +19,9 @@ fn session() {
         json!({"method":"notifications/initialized"}),
         json!({"method":"tools/list","id":2}),
         json!({"method":"tools/call","params":{"name":"track","arguments":{"pointer":"T-1","title":"First"}},"id":3}),
-        json!({"method":"tools/call","params":{"name":"propose","arguments":{"id":1,"kind":"note","value":"hello"}},"id":4}),
+        json!({"method":"tools/call","params":{"name":"add","arguments":{"id":1,"kind":"note","value":"hello"}},"id":4}),
+        json!({"method":"tools/call","params":{"name":"handover","arguments":{"id":1,"revision":0,"value":"saved"}},"id":7}),
+        json!({"method":"tools/call","params":{"name":"handover","arguments":{"id":1,"revision":0,"value":"stale"}},"id":8}),
         json!({"method":"tools/call","params":{"name":"context","arguments":{"id":1}},"id":5}),
         json!({"method":"tools/call","params":{"name":"approve"},"id":6}),
     ] {
@@ -35,13 +37,15 @@ fn session() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 6);
+    assert_eq!(lines.len(), 8);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 5);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 6);
     let context: Value =
-        serde_json::from_str(lines[4]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(context["pending"][0]["value"], "hello");
-    assert_eq!(lines[5]["error"]["code"], -32602);
+        serde_json::from_str(lines[6]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(context["local"]["items"][1]["value"], "hello");
+    assert_eq!(context["topic"]["handover"], "saved");
+    assert_eq!(context["pending"], json!([]));
+    assert_eq!(lines[7]["error"]["code"], -32602);
     fs_cleanup(dir)
 }
 fn fs_cleanup(dir: std::path::PathBuf) {

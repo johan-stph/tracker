@@ -18,7 +18,7 @@ fn tools() -> Value {
         ),
         (
             "context",
-            "Read shared defaults and topic handover, items and pending proposals",
+            "Read shared defaults and topic handover, items and current revision",
             "id",
             "",
         ),
@@ -29,10 +29,16 @@ fn tools() -> Value {
             "",
         ),
         (
-            "propose",
-            "Queue a change for human review",
+            "add",
+            "Save topic context immediately. For retire-item pass the obsolete item ID as value.",
             "id kind value",
             "annotation",
+        ),
+        (
+            "handover",
+            "Save a handover immediately using the revision from context",
+            "id revision value",
+            "",
         ),
     ] {
         let mut props = json!({});
@@ -41,9 +47,10 @@ fn tools() -> Value {
             .chain(optional.split_whitespace())
         {
             props[key] = match key {
+                "revision" => json!({"type":"integer","minimum":0}),
                 "id" => json!({"type":"integer","minimum":1}),
                 "kind" => {
-                    json!({"type":"string","enum":["ref","file","account","repo","note","handover","retire-item"]})
+                    json!({"type":"string","enum":["ref","file","account","repo","note","retire-item"]})
                 }
                 _ => json!({"type":"string","minLength":1}),
             };
@@ -70,7 +77,15 @@ fn call(s: &Session, name: &str, a: &Value) -> Result<Value> {
         "search" => s.search(text("query")?, false),
         "context" => s.context(&id()?, false),
         "track" => s.track(text("pointer")?, text("title")?),
-        "propose" => s.propose(
+        "handover" => s.edit_handover(
+            &id()?,
+            &a["revision"]
+                .as_u64()
+                .context("expected revision")?
+                .to_string(),
+            text("value")?,
+        ),
+        "add" if text("kind")? != "handover" => s.change(
             &id()?,
             text("kind")?,
             text("value")?,

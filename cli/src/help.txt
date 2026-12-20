@@ -1,9 +1,10 @@
 tracker [-w NAME] [--json] COMMAND
   Defaults to TRACKER_WORKSPACE or other. Data lives in TRACKER_HOME or ~/.tracker.
 
-  workspace list | workspace create NAME | workspace show
+  workspace list | workspace create NAME | workspace show [--history]
   workspace add KIND VALUE [ANNOTATION]
-  workspace retire-item ITEM
+  workspace edit-item ITEM VALUE [ANNOTATION]
+  workspace retire-item ITEM | workspace restore-item ITEM
   inbox [list [--archived]]
   inbox add note|ref VALUE [ANNOTATION]
   inbox file ENTRY TOPIC                attach to an active topic
@@ -18,11 +19,12 @@ tracker [-w NAME] [--json] COMMAND
   search TEXT [--all-workspaces]        includes retired topics
   show ID [--history]                   alias: context
   add ID KIND VALUE [ANNOTATION]        note, ref, repo, account, file, handover
-  retire-item ID ITEM
+  edit-item ID ITEM VALUE [ANNOTATION]
+  retire-item ID ITEM | restore-item ID ITEM
   link ID related|blocked-by TARGET
   retire ID [REASON] | restore ID
   findings [ID]                         print local directory
-  propose ID KIND VALUE [ANNOTATION]    also supports retire-item
+  propose ID KIND VALUE [ANNOTATION]    optional legacy review queue
   pending [ID] | approve P... | reject P...
   start [--assistant codex|claude] ID [OBJECTIVE] [--dry-run]  launch here (default codex)
   backup NEW_DIRECTORY                  snapshot all workspaces

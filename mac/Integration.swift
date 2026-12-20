@@ -74,11 +74,21 @@ struct Integration {
     try await store.change(w, ["context", "1", "note", "A local note", ""])
     try await store.change(w, ["rename", "1", "Updated title"])
     try await store.change(w, ["handover", "1", "0", "Handover"])
-    try externalWrite(helper, ["propose", "1", "note", "Test approval"])
+    try externalWrite(helper, ["add", "1", "note", "Saved directly"])
     let before = try await store.load(w)[w]!
-    precondition(before.topics.first?.pending.first?.value == "Test approval")
+    precondition(before.topics.first?.entries.first?.value == "Saved directly")
     precondition(before.topics.first?.title == "Updated title" && before.shared.count == 1)
-    try await store.change(w, ["approve", "1"])
+    try await store.change(w, ["editItem", "1", "3", "Corrected", "Label"])
+    try await store.change(w, ["retireItem", "1", "3"])
+    try await store.change(w, ["retireItem", "", "1"])
+    try await store.change(w, ["handover", "1", "1", ""])
+    let deleted = try await store.load(w)[w]!
+    precondition(deleted.deletedShared.first?.scope == "" && deleted.shared.isEmpty)
+    precondition(deleted.topics.first?.deleted.first?.value == "Corrected")
+    precondition(deleted.topics.first?.handovers.first?.handover == "Handover")
+    try await store.change(w, ["restoreItem", "1", "3"])
+    try await store.change(w, ["restoreItem", "", "1"])
+    try await store.change(w, ["handover", "1", "2", "Handover"])
     let item = try await store.change(
       w, ["capture", "ref", "https://outlook.example/message", "Sample subject"])
     precondition(item.entry?.id == 1)
@@ -94,7 +104,8 @@ struct Integration {
     precondition(after.captures.isEmpty && after.topics.count == 2)
     let one = after.topics.first { $0.id == 1 }!
     precondition(
-      one.retired && one.handover == "Handover" && one.entries.count == 2 && one.pending.isEmpty)
+      one.retired && one.handover == "Handover" && one.entries.count == 2 && one.deleted.isEmpty
+        && one.entries.first?.caption == "Label")
     let two = after.topics.first { $0.id == 2 }!
     precondition(two.related[1] == "blocked-by" && two.entries.first?.caption == "Sample subject")
     try await testCache(store, helper: helper)

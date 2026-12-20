@@ -8,8 +8,10 @@ struct TrackerFailure: LocalizedError {
 struct Entry: Identifiable {
   let id: Int
   let kind, value, caption: String
+  let scope: String
   let url: URL?
   init(_ item: Record) {
+    scope = item.topic.map(String.init) ?? ""
     id = item.id
     value = item.value
     caption = item.annotation
@@ -28,7 +30,7 @@ struct Entry: Identifiable {
       kind = "Excel"
     } else {
       kind =
-        ["ref": "Reference", "repo": "Repository", "retire-item": "Retire item"][item.kind]
+        ["ref": "Reference", "repo": "Repository"][item.kind]
         ?? item.kind.capitalized
     }
   }
@@ -44,6 +46,11 @@ struct Capture: Identifiable {
   let archived: Bool
   var id: Int { entry.id }
 }
+struct HandoverVersion: Decodable, Identifiable {
+  let topic, revision: Int
+  let handover, replaced_at: String
+  var id: Int { revision }
+}
 struct Topic: Identifiable, Decodable {
   static let empty = Topic(
     id: 0, parent: nil, title: "", handover: "", updated_at: "", revision: 0, retired_at: nil)
@@ -55,7 +62,8 @@ struct Topic: Identifiable, Decodable {
   var retired: Bool { retired_at != nil }
   var age = ""
   var entries: [Entry] = []
-  var pending: [Entry] = []
+  var deleted: [Entry] = []
+  var handovers: [HandoverVersion] = []
   var related: [Int: String] = [:]
   enum CodingKeys: CodingKey { case id, parent, title, handover, updated_at, revision, retired_at }
 }
@@ -66,14 +74,15 @@ struct Snapshot: Decodable {
   }
   let workspace: String
   let topics: [Topic]
-  let items, pending, inbox, archived: [Record]
+  let items, deleted, inbox, archived: [Record]
+  let handovers: [HandoverVersion]
   let edges: [Edge]
 }
 
 struct WorkspaceData {
   let name: String
   let topics: [Topic]
-  let shared: [Entry]
+  let shared, deletedShared: [Entry]
   let captures: [Capture]
 
   init(_ data: Snapshot) {
@@ -82,7 +91,9 @@ struct WorkspaceData {
       data.inbox.map { Capture(entry: Entry($0), archived: false) }
       + data.archived.map { Capture(entry: Entry($0), archived: true) }
     let items = Dictionary(grouping: data.items, by: \.topic)
-    let pending = Dictionary(grouping: data.pending, by: \.topic)
+    let deleted = Dictionary(grouping: data.deleted, by: \.topic)
+    deletedShared = (deleted[nil] ?? []).map(Entry.init)
+    let handovers = Dictionary(grouping: data.handovers, by: \.topic)
     shared = (items[nil] ?? []).map(Entry.init)
     var links: [Int: [Int: String]] = [:]
     for edge in data.edges {
@@ -104,7 +115,8 @@ struct WorkspaceData {
     topics = data.topics.map { input in
       var t = input
       t.entries = (items[t.id] ?? []).map(Entry.init)
-      t.pending = (pending[t.id] ?? []).map(Entry.init)
+      t.deleted = (deleted[t.id] ?? []).map(Entry.init)
+      t.handovers = handovers[t.id] ?? []
       t.related = links[t.id] ?? [:]
       t.age =
         formatter.date(from: t.updated_at).map {

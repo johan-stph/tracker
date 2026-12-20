@@ -13,11 +13,11 @@ open dist/Tracker.app
 
 You can copy the entire app to Applications. This local build is ad hoc signed.
 
-- **Settings** (⌘,) lets you choose Codex or Claude Code and Terminal, Ghostty or cmux. Install and sign in to the selected assistant CLI first. For cmux, start the app and allow CLI access from outside cmux.
-- **Start session** (⌘↩) opens the selected assistant in your project folder. Enter an optional objective. Choose a folder for this session or use **Folder defaults** to save or clear a workspace or topic folder. Topic folders take precedence. Existing remembered workspace folders remain defaults. Inbox sessions use the workspace folder.
+- **Settings** (⌘,) has a **Sessions** tab for choosing your default assistant (Codex or Claude Code) and terminal (Terminal, Ghostty or cmux). The **Shortcuts** tab lists keyboard commands. Install and sign in to the selected assistant CLI first. For cmux, start the app and allow CLI access from outside cmux.
+- **Start session** (⌘↩) opens the selected assistant in your project folder. Enter an optional objective and change the assistant or terminal for this session without affecting your defaults. Choose a folder for this session or use **Folder defaults** to save or clear a workspace or topic folder. Topic folders take precedence. Existing remembered workspace folders remain defaults. Inbox sessions use the workspace folder.
 - **Quick capture** (⇧⌘I) saves a note or pasted message link. **Inbox** (⌘I) lets you file, archive, or promote an item. Starting from the inbox creates the topic before launching the session. If launch fails after promotion, retry from that topic.
 - Use ⇧⌘N for a workspace, ⌘N for a topic, ⌘F for search, and ⌘/ for more shortcuts. The first visit loads a workspace on a background actor. Subsequent switches use an in-memory cache. Tracker watches SQLite’s write-ahead log and checks the connection’s data version on notifications and app activation. External commits invalidate cached workspaces and refresh the current view after any open editor closes. ⌘R forces a refresh.
-- Use the Pending tab for proposal review. Context changes you make directly in the app take effect immediately. Open Connections to link topics.
+- Agent updates save immediately. Use the item menu to edit context or the trash button to delete it. Open **History** to restore deleted topic items, workspace defaults or previous handovers. Restoring a workspace default affects the whole workspace. Open Connections to link topics.
 - Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with simulated Codex and Claude Code executables. Run `cargo test --workspace --locked` for the Rust tests.
 
 ## Install
@@ -63,7 +63,7 @@ For command completion run `source <(tracker completions zsh)` after compinit, o
 
 ## Capture now, organize later
 
-Each workspace has an inbox. Save a stable message link and a short subject, or a note. Unfiled items stay out of topic context, workspace defaults and pending proposals. Tracker does not read or modify the mailbox.
+Each workspace has an inbox. Save a stable message link and a short subject, or a note. Unfiled items stay out of topic context and workspace defaults. Tracker does not read or modify the mailbox.
 
 ```sh
 tracker -w work inbox add ref 'https://mail.example/message/42' 'Pilot roster' --json
@@ -109,20 +109,22 @@ tracker start --assistant claude 1 'Review the fix'
 
 Start runs Codex by default or Claude Code with `--assistant claude` in the current terminal and working directory with embedded capture instructions. The agent retrieves context by ID. The CLI needs write access to TRACKER_HOME, including for SQLite initialization. Start respects the selected assistant’s existing permissions. For sandboxed sessions use a writable local data directory or a separately configured MCP process. Keep tracker data outside version control.
 
-## Review and resume
+## Save and resume
 
 ```sh
-tracker propose 1 handover 'Ask Andreas about rollout before deploying'
-tracker pending
-tracker approve 1
 tracker show 1
+# Use the revision from topic.revision (here 0)
+tracker handover 1 0 'Ask Andreas about rollout before deploying'
+tracker show 1 --history
 tracker search AUTH-123 --all-workspaces
 tracker retire 1 'Delivered'
 tracker list --all
 tracker restore 1
 ```
 
-Approval and rejection accept multiple proposal IDs in one transaction. If a handover has changed since a proposal was recorded, reject the obsolete proposal and submit a fresh one. Use `tracker retire-item TOPIC ITEM` for outdated notes and references. Use `show ID --history` to include retired items. Direct CLI changes take effect immediately.
+Use `edit-item TOPIC ITEM VALUE [ANNOTATION]` to replace an item's text and annotation. Omitting the annotation clears it. Use `retire-item TOPIC ITEM` to soft-delete and `restore-item TOPIC ITEM` to undo. For defaults, replace the topic ID with the `workspace` command prefix, for example `workspace restore-item ITEM`. Editing a context item replaces its contents in place. History keeps deleted items and earlier handovers from the first time this build opens the database. A stale handover revision requires reading the topic again before saving.
+
+Older proposals remain unconfirmed. The CLI still supports `pending`, `approve` and `reject` for those records. The Mac app no longer displays the queue. New sessions use direct writes.
 
 Ticket matching uses the key from Jira /browse/ URLs within one workspace, including retired topics. Different Jira hosts with identical keys can collide. Check the returned pointers before continuing. Use `create` and `add ID ref POINTER` to deliberately share a reference. Search uses literal substrings in topic titles, handovers and active items. It does not index file contents. Links and hierarchy stay within a workspace.
 
@@ -134,9 +136,9 @@ Run `tracker backup /path/to/new-directory` to snapshot SQLite and copy managed 
 
 ## Interfaces
 
-- **engine/** contains workspace rules, SQLite storage, migrations, context assembly, proposals and backups. Its SQLite FFI is confined to db.rs.
+- **engine/** contains workspace rules, SQLite storage, migrations, context assembly, history and backups. Its SQLite FFI is confined to db.rs.
 - **cli/** builds tracker. Use --json for automation. Errors go to stderr with nonzero exit.
-- **mcp/** builds tracker-mcp, a stdio server pinned to TRACKER_WORKSPACE at startup. Tools include topics, search, context, track and propose. Review stays in the CLI. Configure the workspace before starting the process.
+- **mcp/** builds tracker-mcp, a stdio server pinned to TRACKER_WORKSPACE at startup. Tools include topics, search, context, track, add and handover. The write tools save directly. Configure the workspace before starting the process.
 - **skills/tracker/** teaches Codex when and how to capture context. Capture depends on agent behavior.
 
 Example MCP client configuration for a workspace that already exists, using an absolute executable path.
@@ -161,8 +163,8 @@ Set the workspace version in Cargo.toml, update Cargo.lock and commit both on ma
 
 ```sh
 git push origin main
-git tag -a v0.3.0 -m "Tracker 0.3.0"
-git push origin refs/tags/v0.3.0
+git tag -a v0.4.0 -m "Tracker 0.4.0"
+git push origin refs/tags/v0.4.0
 ```
 
 The Release workflow checks that the tag matches the CLI version and belongs to main. It tests and packages the CLI pair and native app on an Apple Silicon runner, creates a GitHub Release, verifies both downloaded archives against their SHA-256 files and updates Formula/tracker.rb and Casks/tracker-desktop.rb on main using the [Contents API](https://docs.github.com/en/rest/repos/contents#create-or-update-file-contents). Edit the templates in release/ for future changes. The workflow token needs contents write access and permission to update main. No additional repository secret is needed.
@@ -172,5 +174,5 @@ After a successful run, use `git pull --ff-only` to pick up both tap commits. If
 To retry an existing tag without moving it, dispatch the workflow from main. It checks out and builds the requested tag, including its release scripts.
 
 ```sh
-gh workflow run release.yml --ref main -f tag=v0.3.0
+gh workflow run release.yml --ref main -f tag=v0.4.0
 ```

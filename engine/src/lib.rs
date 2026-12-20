@@ -72,6 +72,24 @@ impl Store {
                 Some(1) => (),
                 _ => bail!("unsupported schema version"),
             }
+            // A trigger also preserves changes made by older desktop and CLI builds.
+            s.db.query(
+                "CREATE TABLE IF NOT EXISTS handover_history (
+                workspace TEXT NOT NULL, topic INTEGER NOT NULL, revision INTEGER NOT NULL,
+                handover TEXT NOT NULL, replaced_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(topic, revision),
+                FOREIGN KEY(workspace,topic) REFERENCES topic(workspace,id))",
+                &[],
+            )?;
+            s.db.query(
+                "CREATE TRIGGER IF NOT EXISTS save_handover BEFORE UPDATE OF handover ON topic
+                WHEN old.handover <> '' AND old.handover <> new.handover
+                BEGIN
+                  INSERT INTO handover_history(workspace,topic,revision,handover)
+                  VALUES(old.workspace,old.id,old.revision,old.handover);
+                END",
+                &[],
+            )?;
             // Additive extension: existing v1 clients can still open the store.
             for stmt in include_str!("inbox.sql")
                 .split(';')
@@ -184,6 +202,9 @@ impl Session<'_> {
                 "topics": self.db().query("select * from topic where workspace=? order by updated_at desc,id desc", w)?,
                 "items": self.db().query("select * from item where workspace=? and retired_at is null order by id desc", w)?,
                 "pending": self.pending("")?,
+                "deleted": self.db().query("select * from item where workspace=? and retired_at is not null order by retired_at desc,id desc", w)?,
+                "handovers": self.db().query("select * from handover_history where workspace=? order by revision desc",w)?,
+
                 "edges": self.db().query("select * from edge where workspace=?", w)?,
                 "inbox": self.inbox(false)?,
                 "archived": self.inbox(true)?,
@@ -206,8 +227,37 @@ impl Session<'_> {
                     == revision.parse::<u64>().context("invalid revision")?,
                 "handover changed. Copy your draft, cancel and refresh before editing again"
             );
-            self.add(id, "handover", value, "")
+            self.write_handover(id, value)
         })
+    }
+
+    fn write_handover(&self, id: &str, value: &str) -> Result<Value> {
+        self.db().one("update topic set handover=?,revision=revision+1,updated_at=current_timestamp where workspace=? and id=? returning *",&[value,self.workspace,id])
+    }
+
+    pub fn edit_item(&self, id: &str, item: &str, value: &str, annotation: &str) -> Result<Value> {
+        ensure!(!value.trim().is_empty(), "empty value");
+        self.store.transaction(||{
+            let result=self.db().one("update item set value=?,annotation=? where workspace=? and topic is nullif(?,'') and id=? and retired_at is null returning *",&[value,annotation,self.workspace,id,item])?;
+            self.touch(id)?;
+            Ok(result)
+        })
+    }
+
+    pub fn restore_item(&self, id: &str, item: &str) -> Result<Value> {
+        self.store.transaction(||{
+            let result=self.db().one("update item set retired_at=null where workspace=? and topic is nullif(?,'') and id=? and retired_at is not null returning *",&[self.workspace,id,item])?;
+            self.touch(id)?;
+            Ok(result)
+        })
+    }
+
+    fn touch(&self, id: &str) -> Result<()> {
+        self.db().query(
+            "update topic set updated_at=current_timestamp where workspace=? and id=?",
+            &[self.workspace, id],
+        )?;
+        Ok(())
     }
 
     pub fn list(&self, all: bool) -> Result<Value> {
@@ -308,6 +358,9 @@ impl Session<'_> {
             out["topic"] = self.topic(id)?;
             out["local"] = self.scope(id, history)?;
             out["pending"] = self.pending(id)?;
+            if history {
+                out["handovers"]=json!(self.db().query("select * from handover_history where workspace=? and topic=? order by revision desc",&[self.workspace,id])?);
+            }
             out["connections"]=json!(self.db().query("select t.id,t.title,case when t.parent=?2 then 'child' else 'parent' end as kind from topic t where t.workspace=?1 and (t.parent=?2 or t.id=(select parent from topic where workspace=?1 and id=?2))
  union select t.id,t.title,case when e.source=?2 or e.kind='related' then e.kind else 'blocks' end from edge e join topic t on t.id=case when e.source=?2 then e.target else e.source end where e.workspace=?1 and (e.source=?2 or e.target=?2)",&[self.workspace,id])?);
         }
@@ -335,17 +388,14 @@ impl Session<'_> {
         self.validate(id, kind, value)?;
         let w = self.workspace;
         if kind == "handover" {
-            return self.db().one("update topic set handover=?,revision=revision+1,updated_at=current_timestamp where workspace=? and id=? returning *",&[value,w,id]);
+            return self.write_handover(id, value);
         }
         let result = if kind == "retire-item" {
             self.db().one("update item set retired_at=current_timestamp where workspace=? and topic is nullif(?,'') and id=? and retired_at is null returning *",&[w,id,value])?
         } else {
             self.db().one("insert into item(workspace,topic,kind,value,annotation) values(?,nullif(?,''),?,?,?) returning *",&[w,id,kind,value,note])?
         };
-        self.db().query(
-            "update topic set updated_at=current_timestamp where workspace=? and id=?",
-            &[w, id],
-        )?;
+        self.touch(id)?;
         Ok(result)
     }
     pub fn change(&self, id: &str, kind: &str, value: &str, note: &str) -> Result<Value> {
