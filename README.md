@@ -20,34 +20,42 @@ You can copy the entire app to Applications. This local build is ad hoc signed.
 - Agent updates save immediately. Use the item menu to edit context or the trash button to delete it. Open **History** to restore deleted topic items, workspace defaults or previous handovers. Restoring a workspace default affects the whole workspace. Open Connections to link topics.
 - Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with simulated Codex and Claude Code executables. Run `cargo test --workspace --locked` for the Rust tests.
 
-## Areas and subtopics
+## Nested areas and topics
 
-Use **New area** at the bottom of the sidebar to create groups such as UI, Core Logic and Infrastructure. Click **+** beside an area to create a topic there. Right-click a topic for **New subtopic** or **Move topic**. Drag a topic onto a folder to make it a top-level topic in that area, or onto another topic to nest it. The entire branch moves together.
+Areas organize work. Each area can contain topics and other areas. Only topics have sessions. Use **New area** for a top-level area or choose **New subarea** in an area's menu. Use **Edit area** to rename it or change its parent. Click **+** beside an area to create a topic there. Drag a topic onto a folder or choose **Move topic**.
 
-Tracker remembers collapsed branches per workspace. Search temporarily expands paths to matching topics. Option–Up and Option–Down follow the visible results. Active children remain visible if their parent is retired. Removing an area puts its topics in Uncategorized and preserves their hierarchy.
+Search expands the paths to matching topics. An area's count includes its descendants. Before removing an area, move or remove its subareas. Its remaining topics move to Uncategorized.
+
+Tracker uses UUIDv7 strings for record IDs. The app shows titles and area paths. Substitute the IDs returned by the CLI for the uppercase placeholders below.
 
 ```sh
 tracker -w work area create "UI"
+tracker -w work area create "Settings" --parent UI_ID
 tracker -w work area list
-# Substitute the IDs returned by the preceding commands
-tracker -w work create "Settings redesign" --area 1
-tracker -w work create "Appearance" --parent 7
-tracker -w work move 8 --area 1
-tracker -w work move 8 --parent 7
-tracker -w work move 8 --ungrouped
+tracker -w work create "Appearance" --area SETTINGS_ID
+tracker -w work area move SETTINGS_ID --root
+tracker -w work area move SETTINGS_ID --parent UI_ID
+tracker -w work move TOPIC_ID --area UI_ID
+tracker -w work move TOPIC_ID --ungrouped
 ```
 
-The MCP tools `areas`, `create_area`, `create_topic` and `move_topic` use the same workspace and topic IDs.
+The MCP tool `create_area` accepts an optional `parent` area ID. Use `area` with `create_topic` or `move_topic`.
+
+### Upgrading from numeric IDs
+
+Close older clients and back up your data using the old CLI before opening the new build. The first open upgrades the database in a single transaction. Older builds cannot open the upgraded store. Update the desktop app, CLI and MCP server together. Refresh saved IDs in scripts using `list --all`, `area list` and `context`. Existing agent threads may still refer to old IDs.
+
+Each former parent becomes an area. Its original record stays in Retired to preserve notes, links, history and sessions. Existing findings directories retain their paths.
 
 ## Batch sessions and resume
 
-In the sidebar, click **cmux** for a workspace preview or choose **Start area in cmux** in an area menu. Review the selected topics, assistant and working folders before opening tabs. Each selected area gets its own new cmux workspace. Each selected active topic gets one terminal. New sessions send the default Tracker objective and can consume assistant usage. Separate worktrees are recommended for simultaneous edits to the same repository.
+In the sidebar, click **cmux** for a workspace preview or choose **Start area in cmux** in an area menu. Review the selected topics, assistant and working folders before launching. Each area with selected topics gets a cmux workspace group named for the Tracker workspace and full area path. Selecting a parent area includes its subareas. Each selected active topic opens in its own workspace named after the topic. The group header is a cmux-generated anchor and runs no assistant. Subsequent batches reuse the area group. This requires cmux with `workspace-group create --external-id` and `new-workspace --group` support. New sessions send the default Tracker objective and can consume assistant usage. Separate worktrees are recommended for simultaneous edits to the same repository.
 
 - Tracker skips running topics launched through this version of Tracker in cmux. It does not detect independently launched agents.
 - **Auto** resumes the most recent saved conversation on each topic with its original assistant. Fresh sessions use your default assistant. Pick Codex or Claude Code to limit the batch to one assistant.
-- **Resume all saved conversations** toggles every eligible row. Uncheck **Resume** on an individual topic to start it fresh while keeping its tab selected. The left checkbox controls whether the tab opens. Choices reset when the preview reopens.
+- **Resume all saved conversations** toggles every eligible row. Uncheck **Resume** on an individual topic to start it fresh while keeping its workspace selected. The left checkbox controls whether the workspace opens. Choices reset when the preview reopens.
 - With resume enabled, each topic uses the latest recorded conversation for the chosen assistant in its original folder. A topic without a matching record starts fresh. The preview marks these **New**. Topic and workspace defaults take precedence over the fallback folder for new sessions.
-- To choose a specific record or start fresh, open **Start session** on an individual topic. From the CLI, run `tracker -w work sessions 7` and use the returned record ID in `tracker -w work start --assistant codex 7 --resume 3` from the saved directory.
+- To choose a specific record or start fresh, open **Start session** on an individual topic. From the CLI, run `tracker -w work sessions TOPIC_ID` and use the returned record ID in `tracker -w work start --assistant codex TOPIC_ID --resume RECORD_ID` from the saved directory.
 - Tracker stores local session metadata, including provider IDs and paths, in its database and backups. Conversations stay with their provider. A saved ID requires the original provider history to remain available. A failed resume never silently starts a replacement.
 - Codex capture requires the first Tracker context read to receive the launch environment and CODEX_THREAD_ID. Claude Code uses a generated UUID saved after a successful exit. Forced termination can prevent capture. Existing conversations from earlier Tracker versions are not imported.
 
@@ -102,14 +110,14 @@ tracker -w work inbox add note 'Check the training schedule' --json
 tracker -w work inbox --json
 ```
 
-Use the returned entry ID. For example, promote entry 1 to a new topic, then start a session using the returned topic ID (shown here as 7).
+Promote the returned entry to a new topic and use its ID to start a session.
 
 ```sh
-tracker -w work inbox promote 1 'Berlin pilot' --json
-tracker -w work start 7 'Review the roster and identify missing approvals' --json
+tracker -w work inbox promote ENTRY_ID 'Berlin pilot' --json
+tracker -w work start TOPIC_ID 'Review the roster and identify missing approvals' --json
 ```
 
-Use `inbox file 2 7` to attach entry 2 to existing active topic 7 instead. Filing and promotion are atomic. Use `inbox archive 2`, `inbox list --archived` and `inbox restore 2` to set an item aside and bring it back.
+Use `inbox file ENTRY_ID TOPIC_ID` to attach an entry to an existing active topic instead. Filing and promotion are atomic. Use `inbox archive ENTRY_ID`, `inbox list --archived` and `inbox restore ENTRY_ID` to set an item aside and bring it back.
 
 For a mail rule or local shortcut, pass the link and subject as separate arguments. Repeating an exact reference in the same workspace returns the original entry with `created: false`, even after archival or filing. Its `topic` field identifies the destination if filed. Notes can repeat. Avoid credentials and private message bodies.
 
@@ -125,17 +133,17 @@ tracker track AUTH-123
 tracker list
 ```
 
-The first ticket in an empty store gets ID 1. Substitute the returned IDs below. Use `-w work` before the command to override the shell's workspace. The fallback is `other`. There is no global switch that could redirect another terminal. Use lowercase workspace names.
+Substitute the returned IDs below. Use `-w work` before the command to override the shell's workspace. The fallback is `other`. There is no global switch that could redirect another terminal. Use lowercase workspace names.
 
 ```sh
-tracker add 1 note 'Legacy clients still use v1'
-tracker add 1 ref https://github.com/acme/backend/pull/42 'Prior attempt'
-tracker create 'Check legacy clients' --parent 1
-tracker link 1 blocked-by 2
-tracker context 1 --json
-tracker start 1 'Investigate the gateway' --dry-run
-tracker start 1 'Investigate the gateway'
-tracker start --assistant claude 1 'Review the fix'
+tracker add TOPIC_ID note 'Legacy clients still use v1'
+tracker add TOPIC_ID ref https://github.com/acme/backend/pull/42 'Prior attempt'
+tracker create 'Check legacy clients'
+tracker link TOPIC_ID blocked-by OTHER_TOPIC_ID
+tracker context TOPIC_ID --json
+tracker start TOPIC_ID 'Investigate the gateway' --dry-run
+tracker start TOPIC_ID 'Investigate the gateway'
+tracker start --assistant claude TOPIC_ID 'Review the fix'
 ```
 
 Start runs Codex by default or Claude Code with `--assistant claude` in the current terminal and working directory with embedded capture instructions. The agent retrieves context by ID. The CLI needs write access to TRACKER_HOME, including for SQLite initialization. Start respects the selected assistant’s existing permissions. For sandboxed sessions use a writable local data directory or a separately configured MCP process. Keep tracker data outside version control.
@@ -143,14 +151,14 @@ Start runs Codex by default or Claude Code with `--assistant claude` in the curr
 ## Save and resume
 
 ```sh
-tracker show 1
+tracker show TOPIC_ID
 # Use the revision from topic.revision (here 0)
-tracker handover 1 0 'Ask Andreas about rollout before deploying'
-tracker show 1 --history
+tracker handover TOPIC_ID 0 'Ask Andreas about rollout before deploying'
+tracker show TOPIC_ID --history
 tracker search AUTH-123 --all-workspaces
-tracker retire 1 'Delivered'
+tracker retire TOPIC_ID 'Delivered'
 tracker list --all
-tracker restore 1
+tracker restore TOPIC_ID
 ```
 
 Use `edit-item TOPIC ITEM VALUE [ANNOTATION]` to replace an item's text and annotation. Omitting the annotation clears it. Use `retire-item TOPIC ITEM` to soft-delete and `restore-item TOPIC ITEM` to undo. For defaults, replace the topic ID with the `workspace` command prefix, for example `workspace restore-item ITEM`. Editing a context item replaces its contents in place. History keeps deleted items and earlier handovers from the first time this build opens the database. A stale handover revision requires reading the topic again before saving.
@@ -161,7 +169,7 @@ Ticket matching uses the key from Jira /browse/ URLs within one workspace, inclu
 
 ## Storage
 
-Data defaults to ~/.tracker. Override TRACKER_HOME with an absolute path. `tracker findings 1` prints the topic's directory for ordinary files. Omit the ID for shared files. Context lists filenames without loading file contents. Use `add 1 file PATH 'Explanation'` for an external file. Account items are plain text profile hints. Never enter secrets. Workspaces provide logical filtering within a shared local database. Use separate data roots and OS permissions for stronger isolation.
+Data defaults to ~/.tracker. Override TRACKER_HOME with an absolute path. `tracker findings TOPIC_ID` prints the topic's directory for ordinary files. Omit the ID for shared files. Context lists filenames without loading file contents. Use `add TOPIC_ID file PATH 'Explanation'` for an external file. Account items are plain text profile hints. Never enter secrets. Workspaces provide logical filtering within a shared local database. Use separate data roots and OS permissions for stronger isolation.
 
 Run `tracker backup /path/to/new-directory` to snapshot SQLite and copy managed workspace files. Pause file edits during backup. External links and symlinks are excluded. Test a restore by setting TRACKER_HOME to the backup and running `tracker workspace list`.
 

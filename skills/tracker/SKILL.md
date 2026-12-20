@@ -7,7 +7,7 @@ Use one primary topic per session. Pin every command with `tracker -w NAME` and 
 
 When asked to track a ticket, use `track POINTER "Short title"`. It checks active and retired references before creating. For Jira use the canonical /browse/KEY-123 URL or key. Check the actual URL when multiple hosts use the same key. Resume one active match, clarify multiple matches, ask before restoring a retired topic. For an investigation without a ticket, search first and create a topic if requested. Keep incidental discoveries separate.
 
-Use `area list` to find workspace areas. When creating topics, choose an existing area when the fit is clear with `create TITLE --area AREA_ID`, or use `create TITLE --parent TOPIC_ID` for subtasks. Subtasks inherit their parent’s area. After `track`, use `move ID --area AREA_ID` for a newly created ticket with a clear match. Leave ambiguous work uncategorized. Use `area create NAME` for new areas the user requests. Move existing topic branches only when requested.
+Use `area list` to find areas by full path. IDs are UUID strings. Topics are leaves. Use `create TITLE --area AREA_ID` for a clear match. After `track`, use `move ID --area AREA_ID` for a newly created ticket with a clear match. Leave ambiguous work uncategorized. Use `area create NAME [--parent AREA_ID]` for requested areas and subareas. Move existing topics or areas only when requested.
 
 Read `context ID` for the workspace defaults, local items, handover, connections and pending changes. Pending proposals are unconfirmed. Read files and fetch current external facts through authorized CLIs as needed. Verify the account before external actions. Tracking grants no authority to send, publish or change external records.
 

@@ -4,6 +4,12 @@ use std::{
     path::PathBuf,
     process::{Command, Output},
 };
+fn id(row: Value) -> String {
+    let id = row["id"].as_str().unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(&id[14..15], "7");
+    id.to_owned()
+}
 struct Sandbox(PathBuf);
 impl Sandbox {
     fn new(name: &str) -> Self {
@@ -41,59 +47,67 @@ fn scope() {
     let t = Sandbox::new("scope");
     t.ok(&["workspace", "create", "work"]);
     t.ok(&["-w", "work", "workspace", "add", "account", "alice"]);
-    t.ok(&[
+    let private = id(t.ok(&[
         "-w",
         "work",
         "track",
         "https://example.com/browse/T-12?x=y",
         "hidden",
-    ]);
-    t.ok(&["-w", "work", "propose", "1", "note", "private"]);
-    t.fail(&["context", "1"]);
-    t.fail(&["approve", "1"]);
-    t.fail(&["create", "no", "--parent", "1"]);
+    ])["matches"][0]
+        .clone());
+    let proposal = id(t.ok(&["-w", "work", "propose", &private, "note", "private"]));
+    t.fail(&["context", &private]);
+    t.fail(&["approve", &proposal]);
+    t.fail(&["create", "no", "--parent", &private]);
     assert_eq!(t.ok(&["search", "T-12"]).as_array().unwrap().len(), 0);
     assert_eq!(
         t.ok(&["search", "T-12", "--all-workspaces"])[0]["workspace"],
         "work"
     );
-    assert_eq!(t.ok(&["track", "T-12"])["created"], true);
-    t.fail(&["link", "2", "related", "1"]);
-    assert!(!t.ok(&["show", "2"]).to_string().contains("alice"));
-    t.ok(&["-w", "work", "retire", "1", "merged"]);
+    let tracked = t.ok(&["track", "T-12"]);
+    assert_eq!(tracked["created"], true);
+    let public = id(tracked["matches"][0].clone());
+    t.fail(&["link", &public, "related", &private]);
+    assert!(!t.ok(&["show", &public]).to_string().contains("alice"));
+    t.ok(&["-w", "work", "retire", &private, "merged"]);
     let found = t.ok(&["-w", "work", "track", "T-12"]);
     assert_eq!(found["created"], false);
     assert!(found["matches"][0]["retired_at"].is_string());
-    t.ok(&["-w", "work", "restore", "1"]);
+    t.ok(&["-w", "work", "restore", &private]);
 }
 #[test]
 fn review() {
     let t = Sandbox::new("review");
-    t.ok(&["create", "parent"]);
-    t.ok(&["create", "child", "--parent", "1"]);
-    t.ok(&["create", "other"]);
-    t.ok(&["link", "2", "blocked-by", "3"]);
-    t.ok(&["propose", "2", "note", "don't forget 🦀"]);
-    t.ok(&["propose", "2", "handover", "old"]);
-    t.ok(&["add", "2", "handover", "current"]);
-    t.fail(&["approve", "1", "2"]);
+
+    let topic = id(t.ok(&["create", "child"]));
+    let other = id(t.ok(&["create", "other"]));
+    t.ok(&["link", &topic, "blocked-by", &other]);
+    let p1 = id(t.ok(&["propose", &topic, "note", "don't forget 🦀"]));
+    let p2 = id(t.ok(&["propose", &topic, "handover", "old"]));
+    t.ok(&["add", &topic, "handover", "current"]);
+    t.fail(&["approve", &p1, &p2]);
     assert_eq!(t.ok(&["pending"]).as_array().unwrap().len(), 2);
-    t.ok(&["approve", "1"]);
-    t.ok(&["reject", "2"]);
-    let c = t.ok(&["context", "2"]);
-    assert_eq!(c["connections"].as_array().unwrap().len(), 2);
+    t.ok(&["approve", &p1]);
+    t.ok(&["reject", &p2]);
+    let c = t.ok(&["context", &topic]);
+    assert_eq!(c["connections"].as_array().unwrap().len(), 1);
     assert_eq!(c["topic"]["handover"], "current");
     assert_eq!(c["local"]["items"][0]["value"], "don't forget 🦀");
-    t.ok(&["propose", "2", "retire-item", "1"]);
-    t.ok(&["approve", "3"]);
+    let p3 = id(t.ok(&[
+        "propose",
+        &topic,
+        "retire-item",
+        c["local"]["items"][0]["id"].as_str().unwrap(),
+    ]));
+    t.ok(&["approve", &p3]);
     assert_eq!(
-        t.ok(&["show", "2"])["local"]["items"]
+        t.ok(&["show", &topic])["local"]["items"]
             .as_array()
             .unwrap()
             .len(),
         0
     );
-    assert!(t.ok(&["show", "2", "--history"])["local"]["items"][0]["retired_at"].is_string());
+    assert!(t.ok(&["show", &topic, "--history"])["local"]["items"][0]["retired_at"].is_string());
 }
 #[test]
 fn concurrent_ticket() {
@@ -102,8 +116,10 @@ fn concurrent_ticket() {
         let workers: Vec<_> = (0..8)
             .map(|_| s.spawn(|| t.ok(&["track", "T-42"])))
             .collect();
+        let mut expected = None;
         for w in workers {
-            assert_eq!(w.join().unwrap()["matches"][0]["id"], 1)
+            let actual = id(w.join().unwrap()["matches"][0].clone());
+            assert_eq!(&actual, expected.get_or_insert(actual.clone()))
         }
     });
     assert_eq!(t.ok(&["list"]).as_array().unwrap().len(), 1);
@@ -112,22 +128,22 @@ fn concurrent_ticket() {
 fn backup() {
     let t = Sandbox::new("backup");
     let b = Sandbox::new("restore");
-    t.ok(&["create", "fresh"]);
-    let dir = t.ok(&["findings", "1"]);
+    let topic = id(t.ok(&["create", "fresh"]));
+    let dir = t.ok(&["findings", &topic]);
     fs::write(
         PathBuf::from(dir.as_str().unwrap()).join("why.md"),
         "details",
     )
     .unwrap();
     t.ok(&["backup", b.0.to_str().unwrap()]);
-    let c = b.ok(&["show", "1"]);
+    let c = b.ok(&["show", &topic]);
     assert_eq!(c["local"]["files"][0], "why.md");
     assert_eq!(c["topic"]["title"], "fresh");
     assert!(
-        b.ok(&["start", "1", "explain", "--dry-run"])["prompt"]
+        b.ok(&["start", &topic, "explain", "--dry-run"])["prompt"]
             .as_str()
             .unwrap()
-            .contains("context 1")
+            .contains(&format!("context {topic}"))
     );
 }
 
@@ -176,27 +192,36 @@ fn inbox_delivery_and_filing() {
         "https://mail.example/message/42",
         "Pilot roster",
     ];
-    assert_eq!(t.ok(&email)["created"], true);
+    let created = t.ok(&email);
+    assert_eq!(created["created"], true);
+    let entry = id(created["entry"].clone());
     assert_eq!(t.ok(&email)["created"], false);
     assert_eq!(t.ok(&["list"]), serde_json::json!([]));
-    t.ok(&["create", "Pilot"]);
-    assert!(!t.ok(&["context", "1"]).to_string().contains("Pilot roster"));
+    let topic = id(t.ok(&["create", "Pilot"]));
+    assert!(
+        !t.ok(&["context", &topic])
+            .to_string()
+            .contains("Pilot roster")
+    );
     t.ok(&["workspace", "create", "work"]);
     assert_eq!(t.ok(&["-w", "work", "inbox"]), serde_json::json!([]));
-    t.fail(&["-w", "work", "inbox", "promote", "1", "Private"]);
-    t.ok(&["-w", "work", "create", "Different workspace"]);
-    t.fail(&["inbox", "file", "1", "2"]);
-    t.ok(&["retire", "1"]);
-    t.fail(&["inbox", "file", "1", "1"]);
+    t.fail(&["-w", "work", "inbox", "promote", &entry, "Private"]);
+    let other = id(t.ok(&["-w", "work", "create", "Different workspace"]));
+    t.fail(&["inbox", "file", &entry, &other]);
+    t.ok(&["retire", &topic]);
+    t.fail(&["inbox", "file", &entry, &topic]);
     assert_eq!(t.ok(&["inbox"])[0]["annotation"], "Pilot roster");
-    t.ok(&["restore", "1"]);
-    assert_eq!(t.ok(&["inbox", "file", "1", "1"])["item"]["kind"], "ref");
+    t.ok(&["restore", &topic]);
     assert_eq!(
-        t.ok(&["context", "1"])["local"]["items"][0]["annotation"],
+        t.ok(&["inbox", "file", &entry, &topic])["item"]["kind"],
+        "ref"
+    );
+    assert_eq!(
+        t.ok(&["context", &topic])["local"]["items"][0]["annotation"],
         "Pilot roster"
     );
-    t.fail(&["inbox", "promote", "1", "Duplicate"]);
-    assert_eq!(t.ok(&email)["entry"]["topic"], 1);
+    t.fail(&["inbox", "promote", &entry, "Duplicate"]);
+    assert_eq!(t.ok(&email)["entry"]["topic"], topic);
     assert_eq!(t.ok(&["inbox"]), serde_json::json!([]));
 }
 
@@ -205,22 +230,22 @@ fn inbox_archive_and_promote() {
     let t = Sandbox::new("inbox-archive");
     t.fail(&["inbox", "add", "handover", "no"]);
     t.fail(&["inbox", "add", "note", " "]);
-    t.ok(&["inbox", "add", "note", "Follow up"]);
-    t.ok(&["inbox", "archive", "1"]);
+    let entry = id(t.ok(&["inbox", "add", "note", "Follow up"])["entry"].clone());
+    t.ok(&["inbox", "archive", &entry]);
     assert_eq!(t.ok(&["inbox"]), serde_json::json!([]));
     assert_eq!(
         t.ok(&["inbox", "list", "--archived"])[0]["value"],
         "Follow up"
     );
-    t.fail(&["inbox", "promote", "1", "Test"]);
-    t.ok(&["inbox", "restore", "1"]);
-    t.fail(&["inbox", "promote", "1", " "]);
-    let result = t.ok(&["inbox", "promote", "1", "Test"]);
-    assert_eq!(result["topic"]["id"], 1);
+    t.fail(&["inbox", "promote", &entry, "Test"]);
+    t.ok(&["inbox", "restore", &entry]);
+    t.fail(&["inbox", "promote", &entry, " "]);
+    let result = t.ok(&["inbox", "promote", &entry, "Test"]);
+    let topic = id(result["topic"].clone());
     assert_eq!(result["item"]["value"], "Follow up");
-    let start = t.ok(&["start", "1", "Check approvals", "--dry-run"]);
+    let start = t.ok(&["start", &topic, "Check approvals", "--dry-run"]);
     let prompt = start["prompt"].as_str().unwrap();
-    assert!(prompt.contains("primary topic 1"));
+    assert!(prompt.contains(&format!("primary topic {topic}")));
     assert!(prompt.contains("User objective: Check approvals"));
     assert_eq!(t.ok(&["inbox"]), serde_json::json!([]));
 }
@@ -229,16 +254,16 @@ fn inbox_archive_and_promote() {
 fn desktop_snapshot() {
     let t = Sandbox::new("desktop");
     t.ok(&["workspace", "create", "work"]);
-    t.ok(&["-w", "work", "create", "Private"]);
+    let private = id(t.ok(&["-w", "work", "create", "Private"]));
     t.ok(&["-w", "work", "inbox", "add", "note", "Private"]);
-    t.ok(&["create", "Before"]);
-    t.fail(&["rename", "1", "Cross workspace"]);
-    t.fail(&["rename", "2", " "]);
-    t.ok(&["rename", "2", "After"]);
-    t.ok(&["handover", "2", "0", "Saved"]);
-    t.fail(&["handover", "2", "0", "Stale"]);
-    t.ok(&["add", "2", "note", "--json"]);
-    t.ok(&["propose", "2", "note", "Review"]);
+    let topic = id(t.ok(&["create", "Before"]));
+    t.fail(&["rename", &private, "Cross workspace"]);
+    t.fail(&["rename", &topic, " "]);
+    t.ok(&["rename", &topic, "After"]);
+    t.ok(&["handover", &topic, "0", "Saved"]);
+    t.fail(&["handover", &topic, "0", "Stale"]);
+    t.ok(&["add", &topic, "note", "--json"]);
+    t.ok(&["propose", &topic, "note", "Review"]);
     let snapshot = t.ok(&["snapshot"]);
     assert!(!snapshot.to_string().contains("Private"));
     assert_eq!(snapshot["topics"][0]["title"], "After");
@@ -250,100 +275,94 @@ fn desktop_snapshot() {
 #[test]
 fn direct_save_history_and_scope() {
     let t = Sandbox::new("direct");
-    t.ok(&["create", "Topic"]);
-    t.ok(&["create", "Other"]);
+    let topic = id(t.ok(&["create", "Topic"]));
+    let other = id(t.ok(&["create", "Other"]));
     t.ok(&["workspace", "create", "work"]);
-    t.ok(&["workspace", "add", "repo", "old"]);
-    t.ok(&["workspace", "edit-item", "1", "new", "default"]);
-    t.ok(&["workspace", "retire-item", "1"]);
-    t.fail(&["-w", "work", "workspace", "restore-item", "1"]);
-    t.fail(&["restore-item", "1", "1"]);
+    let shared = id(t.ok(&["workspace", "add", "repo", "old"]));
+    t.ok(&["workspace", "edit-item", &shared, "new", "default"]);
+    t.ok(&["workspace", "retire-item", &shared]);
+    t.fail(&["-w", "work", "workspace", "restore-item", &shared]);
+    t.fail(&["restore-item", &topic, &shared]);
     assert_eq!(
         t.ok(&["workspace", "show", "--history"])["shared"]["items"][0]["value"],
         "new"
     );
-    t.ok(&["workspace", "restore-item", "1"]);
-    t.ok(&["add", "1", "note", "original"]);
-    t.fail(&["edit-item", "2", "2", "wrong"]);
-    t.fail(&["edit-item", "1", "2", " "]);
-    t.ok(&["edit-item", "1", "2", "fixed", "caption"]);
-    t.ok(&["retire-item", "1", "2"]);
-    t.fail(&["edit-item", "1", "2", "hidden"]);
-    t.fail(&["restore-item", "2", "2"]);
+    t.ok(&["workspace", "restore-item", &shared]);
+    let item = id(t.ok(&["add", &topic, "note", "original"]));
+    t.fail(&["edit-item", &other, &item, "wrong"]);
+    t.fail(&["edit-item", &topic, &item, " "]);
+    t.ok(&["edit-item", &topic, &item, "fixed", "caption"]);
+    t.ok(&["retire-item", &topic, &item]);
+    t.fail(&["edit-item", &topic, &item, "hidden"]);
+    t.fail(&["restore-item", &other, &item]);
     assert_eq!(
-        t.ok(&["context", "1"])["local"]["items"],
+        t.ok(&["context", &topic])["local"]["items"],
         serde_json::json!([])
     );
-    let restored = t.ok(&["restore-item", "1", "2"]);
+    let restored = t.ok(&["restore-item", &topic, &item]);
     assert_eq!(restored["annotation"], "caption");
     assert_eq!(restored["value"], "fixed");
-    t.fail(&["restore-item", "1", "2"]);
-    t.ok(&["handover", "1", "0", "first"]);
-    t.ok(&["add", "1", "handover", "next"]);
-    t.fail(&["handover", "1", "1", "stale"]);
-    t.ok(&["handover", "1", "2", ""]);
-    let history = t.ok(&["context", "1", "--history"]);
+    t.fail(&["restore-item", &topic, &item]);
+    t.ok(&["handover", &topic, "0", "first"]);
+    t.ok(&["add", &topic, "handover", "next"]);
+    t.fail(&["handover", &topic, &shared, "stale"]);
+    t.ok(&["handover", &topic, "2", ""]);
+    let history = t.ok(&["context", &topic, "--history"]);
     assert_eq!(history["topic"]["handover"], "");
     assert_eq!(history["handovers"][0]["handover"], "next");
     assert_eq!(history["handovers"][1]["handover"], "first");
-    t.ok(&["handover", "1", "3", "first"]);
-    assert!(t.ok(&["context", "1"]).get("handovers").is_none());
+    t.ok(&["handover", &topic, "3", "first"]);
+    assert!(t.ok(&["context", &topic]).get("handovers").is_none());
     assert_eq!(
-        t.ok(&["context", "2", "--history"])["handovers"],
+        t.ok(&["context", &other, "--history"])["handovers"],
         serde_json::json!([])
     );
     assert_eq!(t.ok(&["pending"]), serde_json::json!([]));
 }
 
 #[test]
-fn areas_and_branches() {
+fn nested_areas() {
     let t = Sandbox::new("areas");
-    t.ok(&["workspace", "create", "work"]);
-    t.ok(&["area", "create", "UI"]);
+    let ui = id(t.ok(&["area", "create", "UI"]));
     t.fail(&["area", "create", " ui "]);
     t.fail(&["area", "create", "Uncategorized"]);
-    t.ok(&["-w", "work", "area", "create", "UI"]);
-    t.ok(&["-w", "work", "create", "Separate"]);
-    t.fail(&["create", "Should roll back", "--area", "2"]);
-    assert_eq!(t.ok(&["list"]), serde_json::json!([]));
-    let root = t.ok(&["create", "Settings", "--area", "1"]);
-    assert_eq!(root["id"], 2);
-    t.ok(&["create", "Theme", "--parent", "2"]);
-    let leaf = t.ok(&["create", "Contrast", "--parent", "3"]);
-    assert_eq!(leaf["area"], "UI");
-    t.fail(&["move", "2", "--parent", "4"]);
-    t.fail(&["move", "2", "--parent", "02"]);
-    t.fail(&["move", "2", "--parent", "1"]);
-    t.fail(&["move", "2", "--area", "2"]);
-    t.fail(&["area", "remove", "2"]);
-    t.ok(&["area", "rename", "1", "Design"]);
-    assert_eq!(t.ok(&["search", "Design"]).as_array().unwrap().len(), 3);
-    t.ok(&["area", "create", "Core"]);
-    t.ok(&["move", "3", "--area", "3"]);
-    assert_eq!(t.ok(&["context", "4"])["topic"]["area"], "Core");
-    assert!(t.ok(&["context", "3"])["topic"]["parent"].is_null());
-    t.ok(&["move", "3", "--parent", "2"]);
-    t.ok(&["retire", "2"]);
-    assert_eq!(t.ok(&["context", "4"])["topic"]["area"], "Design");
-    t.ok(&["area", "remove", "1"]);
-    let result = t.ok(&["context", "4"]);
-    assert!(result["topic"]["area"].is_null());
-    assert_eq!(result["topic"]["parent"], 3);
-    t.ok(&["move", "4", "--ungrouped"]);
-    assert!(t.ok(&["context", "4"])["topic"]["parent"].is_null());
-    assert_eq!(t.ok(&["area", "list"])[0]["name"], "Core");
+    let child = id(t.ok(&["area", "create", "Settings", "--parent", &ui]));
+    let theme = id(t.ok(&["area", "create", "Theme", "--parent", &child]));
+    let leaf = id(t.ok(&["create", "Contrast", "--area", &theme]));
+    assert_eq!(
+        t.ok(&["context", &leaf])["topic"]["area"],
+        "UI / Settings / Theme"
+    );
+    t.fail(&["area", "move", &ui, "--parent", &theme]);
+    t.fail(&["area", "move", &ui, "--parent", &ui]);
+    t.fail(&["area", "remove", &ui]);
+    t.fail(&["create", "Child", "--parent", &leaf]);
+    t.ok(&["workspace", "create", "work"]);
+    let foreign = id(t.ok(&["-w", "work", "area", "create", "UI"]));
+    t.fail(&["create", "Wrong", "--area", &foreign]);
+    t.fail(&["area", "move", &ui, "--parent", &foreign]);
+    t.fail(&["move", &leaf, "--area", &foreign]);
+    t.ok(&["area", "rename", &ui, "Design"]);
+    assert_eq!(t.ok(&["search", "Design"]).as_array().unwrap().len(), 1);
+    t.ok(&["area", "move", &child, "--root"]);
+    assert_eq!(t.ok(&["list"])[0]["area"], "Settings / Theme");
+    t.ok(&["area", "remove", &theme]);
+    assert!(t.ok(&["list"])[0]["area_id"].is_null());
+    t.ok(&["move", &leaf, "--area", &ui]);
+    t.ok(&["move", &leaf, "--ungrouped"]);
+    assert!(t.ok(&["list"])[0]["area_id"].is_null());
 }
 
 #[test]
 fn captured_sessions_are_bound_to_the_launch_topic() {
     let t = Sandbox::new("session-routing");
-    t.ok(&["create", "Appearance"]);
-    t.ok(&["create", "Keyboard"]);
+    let first = id(t.ok(&["create", "Appearance"]));
+    let second = id(t.ok(&["create", "Keyboard"]));
     let capture = |topic: &str, thread: &str| {
         let result = Command::new(env!("CARGO_BIN_EXE_tracker"))
             .env("TRACKER_HOME", &t.0)
             .env("TRACKER_WORKSPACE", "other")
-            .env("TRACKER_CODEX_TOPIC", "1")
+            .env("TRACKER_CODEX_TOPIC", &first)
             .env("TRACKER_LAUNCH_DIR", &t.0)
             .env("CODEX_THREAD_ID", thread)
             .args(["-w", "other", "context", topic, "--json"])
@@ -352,17 +371,18 @@ fn captured_sessions_are_bound_to_the_launch_topic() {
         assert!(result.status.success());
     };
     let sid = "c6a9c5e0-5731-4d7e-91a6-c3eadbd9a3ea";
-    capture("2", sid);
-    capture("1", "invalid");
-    assert_eq!(t.ok(&["sessions", "1"]), serde_json::json!([]));
-    capture("1", sid);
-    capture("1", sid);
-    let history = t.ok(&["sessions", "1"]);
+    capture(&second, sid);
+    capture(&first, "invalid");
+    assert_eq!(t.ok(&["sessions", &first]), serde_json::json!([]));
+    capture(&first, sid);
+    capture(&first, sid);
+    let history = t.ok(&["sessions", &first]);
     assert_eq!(history.as_array().unwrap().len(), 1);
+    let record = id(history[0].clone());
     assert_eq!(history[0]["session_id"], sid);
-    assert_eq!(t.ok(&["sessions", "2"]), serde_json::json!([]));
-    t.fail(&["start", "2", "--resume", "1", "--dry-run"]);
-    t.fail(&["start", "1", "--resume", "1"]); // Different working directory
-    t.ok(&["retire", "1"]);
-    t.fail(&["start", "1", "--resume", "1", "--dry-run"]);
+    assert_eq!(t.ok(&["sessions", &second]), serde_json::json!([]));
+    t.fail(&["start", &second, "--resume", &record, "--dry-run"]);
+    t.fail(&["start", &first, "--resume", &record]); // Different working directory
+    t.ok(&["retire", &first]);
+    t.fail(&["start", &first, "--resume", &record, "--dry-run"]);
 }

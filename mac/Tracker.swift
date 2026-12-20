@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 
 struct TopicDrag: Codable, Transferable {
   let workspace: String
-  let id: Int
+  let id: String
   static var transferRepresentation: some TransferRepresentation {
     CodableRepresentation(
       contentType: UTType(exportedAs: "local.tracker.desktop.topic", conformingTo: .data)
@@ -82,21 +82,6 @@ extension SessionTerminal {
     }
   }
 
-  @MainActor static func openCmux(_ app: URL, _ args: [String]) async throws {
-    let process = Process()
-    process.executableURL = app
-    process.arguments = args
-    let status = try await withCheckedThrowingContinuation {
-      (reply: CheckedContinuation<Int32, Error>) in
-      process.terminationHandler = { reply.resume(returning: $0.terminationStatus) }
-      do { try process.run() } catch { reply.resume(throwing: error) }
-    }
-    guard status == 0 else {
-      throw TrackerFailure(
-        "Could not create a cmux workspace. Check that cmux is running and allows external CLI access."
-      )
-    }
-  }
 }
 
 struct ShortcutRows: View {
@@ -182,7 +167,8 @@ struct Panel: View {
   @State var terminal = SessionTerminal.terminal
   @State var folderNote = ""
   var folders: SessionFolders {
-    SessionFolders(workspace: workspace, topic: filter == 2 ? nil : selected)
+    SessionFolders(
+      workspace: workspace, topic: filter == 2 ? nil : (topic.legacy_folder ?? selected))
   }
   func resetDirectory() {
     directory = folders.preferred
@@ -195,7 +181,7 @@ struct Panel: View {
   @State var directory = ""
   @State var retiring: Entry?
   @State var relation = "related"
-  @State var expanded: Int?
+  @State var expanded: String?
   @AppStorage("lastWorkspace") var lastWorkspace = "tracker"
   @AppStorage("collapsed") var collapsed = false
   var workspace: String { data?.name ?? lastWorkspace }
@@ -224,7 +210,7 @@ struct Panel: View {
       picked = nil
       expanded = nil
       searching = false
-      select(result?.topics.first(where: { !$0.retired })?.id ?? 0)
+      select(result?.topics.first(where: { !$0.retired })?.id ?? "")
     }
   }
 
@@ -305,14 +291,14 @@ struct Panel: View {
       } catch { problem = error.localizedDescription }
     }
   }
-  func showTopic(_ id: Int) {
+  func showTopic(_ id: String) {
     reveal(id)
     query = ""
     filter = topics.first(where: { $0.id == id })?.retired == true ? 1 : 0
     select(id)
   }
   @State var archived = false
-  @State var picked: Int?
+  @State var picked: String?
   @State var subject = ""
   var unfiled: [Capture] { captures.filter { !$0.archived } }
   var queue: [Capture] {
@@ -328,7 +314,7 @@ struct Panel: View {
   func matchesStatus(_ t: Topic, _ n: Int) -> Bool {
     n == 0 ? !t.retired : n == 1 && t.retired
   }
-  @State var selected = 0
+  @State var selected = ""
   @State var filter = 0
   @State var tab = 0
   @State var query = ""
@@ -339,8 +325,8 @@ struct Panel: View {
   @FocusState var searching: Bool
   var topic: Topic { topics.first { $0.id == selected } ?? Topic.empty }
   @State var folded: Set<String> = []
-  @State var areaDraft = 0
-  @State var parentDraft = 0
+  @State var areaDraft = ""
+  @State var parentDraft = ""
   @State var moving: Topic?
   @State var dropTarget: String?
   var areas: [Area] { data?.areas ?? [] }
@@ -360,44 +346,27 @@ struct Panel: View {
   func toggleFold(_ key: String) {
     saveFolds(folded.symmetricDifference([key]))
   }
-  func ancestors(of t: Topic) -> [Topic] {
-    var path: [Topic] = []
-    var current = t
-    while let id = current.parent, let parent = topics.first(where: { $0.id == id }) {
-      path.append(parent)
-      current = parent
-    }
-    return path.reversed()
-  }
-  func reveal(_ id: Int) {
+  func reveal(_ id: String) {
     guard let t = topics.first(where: { $0.id == id }) else { return }
-    let keys = ["a\(t.area_id ?? 0)"] + ancestors(of: t).map { "t\($0.id)" }
-    saveFolds(folded.subtracting(keys))
+    saveFolds(folded.subtracting(areas.lineage(t.area_id).map { "a" + $0 }))
   }
-  func newTopic(area: Int, parent: Int = 0) {
+  func newTopic(area: String) {
     present("New topic")
     areaDraft = area
-    parentDraft = parent
   }
   func move(_ t: Topic) {
     present("Move topic", t.title)
     moving = t
-    areaDraft = t.area_id ?? 0
-    parentDraft = t.parent ?? 0
+    areaDraft = t.area_id ?? ""
   }
-  func place(_ id: Int, area: Int, parent: Int) {
-    commit([
-      "move", String(id), parent == 0 ? "" : String(parent),
-      parent != 0 || area == 0 ? "" : String(area),
-    ]) { _ in
-      showTopic(id)
-    }
+  func place(_ id: String, area: String) {
+    commit(["move", id, area]) { _ in showTopic(id) }
   }
-  func drop(_ values: [TopicDrag], area: Int, parent: Int = 0) -> Bool {
+  func drop(_ values: [TopicDrag], area: String) -> Bool {
     guard !busy, sheet.isEmpty, let item = values.first, item.workspace == workspace,
-      item.id != parent, topics.contains(where: { $0.id == item.id })
+      topics.contains(where: { $0.id == item.id })
     else { return false }
-    place(item.id, area: area, parent: parent)
+    place(item.id, area: area)
     return true
   }
   func disclosure(_ key: String, name: String) -> some View {
@@ -419,13 +388,13 @@ struct Panel: View {
         toggleFold(key)
       } label: {
         HStack(spacing: 7) {
-          Image(systemName: area.id == 0 ? "tray" : "folder.fill")
-            .foregroundStyle(area.id == 0 ? muted : accent.opacity(0.8))
+          Image(systemName: area.id == "" ? "tray" : "folder.fill")
+            .foregroundStyle(area.id == "" ? muted : accent.opacity(0.8))
           Text(area.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
           Text(String(group.count)).font(.caption).monospacedDigit().foregroundStyle(muted)
           Spacer(minLength: 0)
         }.contentShape(Rectangle())
-      }.disabled(!query.isEmpty).help(area.name)
+      }.disabled(!query.isEmpty).help(area.path)
       Button {
         newTopic(area: area.id)
       } label: {
@@ -434,9 +403,14 @@ struct Panel: View {
       Menu {
         Button("Start area in cmux…") { previewBatch(area.id) }.disabled(
           filter != 0 || group.count == 0)
-        if area.id != 0 {
-          Button("Rename area…") {
-            present("Rename area", area.name)
+        if area.id != "" {
+          Button("New subarea…") {
+            present("New area")
+            parentDraft = area.id
+          }
+          Button("Edit area…") {
+            present("Edit area", area.name)
+            parentDraft = area.parent ?? ""
             areaDraft = area.id
           }
           Button("Remove area…") {
@@ -461,12 +435,8 @@ struct Panel: View {
     let key = "t\(t.id)"
     let active = selected == t.id
     return HStack(spacing: 4) {
-      if row.hasChildren {
-        disclosure(key, name: t.title)
-      } else {
-        Circle().fill(active ? accent : muted.opacity(0.45)).frame(width: 5, height: 5).frame(
-          width: 18)
-      }
+      Circle().fill(active ? accent : muted.opacity(0.45)).frame(width: 5, height: 5).frame(
+        width: 18)
       Button {
         if !query.isEmpty && !visible.contains(where: { $0.id == t.id }) {
           showTopic(t.id)
@@ -478,7 +448,6 @@ struct Panel: View {
           Text(t.title).font(.system(size: 13, weight: active ? .semibold : .regular))
             .lineLimit(2).multilineTextAlignment(.leading).foregroundStyle(active ? accent : ink)
           Spacer(minLength: 0)
-          Text("#\(t.id)").font(.system(size: 11)).monospacedDigit().foregroundStyle(muted)
         }.padding(.vertical, 8).frame(minHeight: 33).contentShape(Rectangle())
       }.help("\(t.title) · Updated \(t.age)")
     }.padding(.leading, 4).padding(.trailing, 9)
@@ -490,16 +459,10 @@ struct Panel: View {
       .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(dropTarget == key ? accent : .clear))
       .contentShape(Rectangle())
       .contextMenu {
-        Button("New subtopic…") { newTopic(area: t.area_id ?? 0, parent: t.id) }
         Button("Move topic…") { move(t) }
       }
       .draggable(TopicDrag(workspace: workspace, id: t.id)) {
         Text(t.title).padding(10).background(.regularMaterial, in: .rect(cornerRadius: 8))
-      }
-      .dropDestination(for: TopicDrag.self) { items, _ in
-        drop(items, area: 0, parent: t.id)
-      } isTargeted: {
-        dropTarget = $0 ? key : nil
       }
       .padding(.leading, CGFloat(min(row.depth, 5)) * 14)
       .overlay(alignment: .leading) {
@@ -515,7 +478,8 @@ struct Panel: View {
       ScrollView {
         LazyVStack(spacing: 1) {
           ForEach(groups) { group in
-            areaHeader(group).padding(.top, 6)
+            areaHeader(group).padding(.leading, CGFloat(min(group.area.depth, 5)) * 14).padding(
+              .top, 6)
             ForEach(group.rows) { row in topicRow(row).id(row.id) }
           }
           if groups.isEmpty { Text("No matching topics").foregroundStyle(muted).padding() }
@@ -524,40 +488,21 @@ struct Panel: View {
     }
   }
   var locationPicker: some View {
-    VStack(alignment: .leading, spacing: 12) {
-      Picker(
-        "Area",
-        selection: Binding(
-          get: { areaDraft },
-          set: {
-            areaDraft = $0
-            parentDraft = 0
-          })
-      ) {
-        ForEach(areas + [.uncategorized]) { area in Text(area.name).tag(area.id) }
-      }
-      Picker("Parent", selection: $parentDraft) {
-        Text("Top level").tag(0)
-        ForEach(
-          topics.filter { t in
-            (t.area_id ?? 0) == areaDraft && (!t.retired || t.id == parentDraft)
-              && t.id != moving?.id && !ancestors(of: t).contains { $0.id == moving?.id }
-          }
-        ) { t in Text("#\(t.id)  \(t.title)").tag(t.id) }
-      }
+    Picker("Area", selection: $areaDraft) {
+      ForEach(areas + [.uncategorized]) { area in Text(area.path).tag(area.id) }
     }
   }
-  func select(_ id: Int) {
+  func select(_ id: String) {
     selected = id
     tab = 0
   }
   func present(_ name: String, _ text: String = "") {
     subject = ""
     moving = nil
-    areaDraft = 0
-    parentDraft = 0
+    areaDraft = ""
+    parentDraft = ""
     if name == "Start session" {
-      record = 0
+      record = ""
       assistant = defaultAssistant
       terminal = defaultTerminal
       resetDirectory()
@@ -587,7 +532,7 @@ struct Panel: View {
       return
     }
     if workspace == name {
-      showTopic(topics.first(where: { !$0.retired })?.id ?? 0)
+      showTopic(topics.first(where: { !$0.retired })?.id ?? "")
     } else {
       generation += 1
       loading = false
@@ -930,8 +875,7 @@ struct Panel: View {
     VStack(spacing: 0) {
       HStack(spacing: 9) {
         let path =
-          [workspace.capitalized, topic.area ?? "Uncategorized"] + ancestors(of: topic).map(\.title)
-          + ["#\(selected)"]
+          [workspace.capitalized, topic.area ?? "Uncategorized"]
         Text(path.joined(separator: "  ›  ")).fontWeight(.medium).lineLimit(1).truncationMode(
           .middle
         )
@@ -941,7 +885,6 @@ struct Panel: View {
           startButton
         }
         Menu {
-          Button("New subtopic…") { newTopic(area: topic.area_id ?? 0, parent: selected) }
           Button("Move topic…") { move(topic) }
           Divider()
           Button("Rename topic") { present("Rename topic", topic.title) }
@@ -1066,7 +1009,7 @@ struct Panel: View {
                   icon("link")
                   Text(t.title)
                   Spacer()
-                  Text((topic.related[t.id] ?? "").capitalized + "  ·  #\(t.id)").foregroundStyle(
+                  Text((topic.related[t.id] ?? "").capitalized).foregroundStyle(
                     muted)
                 }.padding(.vertical, 16)
               }
@@ -1132,8 +1075,8 @@ struct Panel: View {
       }
     }
   }
-  func file(_ item: Capture, into id: Int?, title: String = "") {
-    commit([id == nil ? "promote" : "file", String(item.id), id.map(String.init) ?? title]) {
+  func file(_ item: Capture, into id: String?, title: String = "") {
+    commit([id == nil ? "promote" : "file", String(item.id), id ?? title]) {
       receipt in
       if let target = receipt.topic?.id { showTopic(target) }
     }
@@ -1234,19 +1177,17 @@ struct Panel: View {
       guard Self.nameError(name, spaces: spaces) == nil else { return }
       commit(["createWorkspace", name], load: name) { _ in collapsed = false }
     case "New topic":
-      commit([
-        "create", value, parentDraft == 0 ? "" : String(parentDraft),
-        parentDraft != 0 || areaDraft == 0 ? "" : String(areaDraft),
-      ]) { result in if let id = result.id { showTopic(id) } }
-    case "New area", "Rename area":
-      commit(["area", areaDraft == 0 ? "" : String(areaDraft), value]) { _ in
+      commit(["create", value, areaDraft]) { result in if let id = result.id { showTopic(id) } }
+    case "New area", "Edit area":
+      commit(["area", areaDraft, value, parentDraft]) { _ in
+        saveFolds(folded.subtracting(areas.lineage(parentDraft).map { "a" + $0 }))
         if filter == 2 { filter = 0 }
         collapsed = false
         query = ""
       }
     case "Remove area": commit(["removeArea", String(areaDraft)])
     case "Move topic":
-      if let t = moving { place(t.id, area: areaDraft, parent: parentDraft) }
+      if let t = moving { place(t.id, area: areaDraft) }
     case "Rename topic": commit(["rename", String(selected), value])
     case "Edit handover": commit(["handover", String(selected), String(topic.revision), value])
     case "Edit context":
@@ -1272,20 +1213,22 @@ struct Panel: View {
       folderNote = "This session only"
     }
   }
-  @State var batchIDs: Set<Int> = []
-  @State var runningIDs: Set<Int> = []
+  @State var batchIDs: Set<String> = []
+  @State var runningIDs: Set<String> = []
   @State var batchAssistant: Assistant?
-  @State var excludedRecords: Set<Int> = []
-  @State var record = 0
+  @State var excludedRecords: Set<String> = []
+  @State var record = ""
 
-  func previewBatch(_ area: Int? = nil) {
+  func previewBatch(_ area: String? = nil) {
     batchAssistant = nil
     directory = ""
     excludedRecords.removeAll()
     let active = topics.filter { !$0.retired }
     runningIDs = Set(active.filter { TerminalSession.runningInCmux($0.id) }.map(\.id))
-    batchIDs = Set(active.filter { area == nil || ($0.area_id ?? 0) == area }.map(\.id))
-      .subtracting(runningIDs)
+    batchIDs = Set(
+      active.filter { t in area.map { areas.lineage(t.area_id).contains($0) } ?? true }.map(\.id)
+    )
+    .subtracting(runningIDs)
     present("Start in cmux")
   }
 
@@ -1294,46 +1237,20 @@ struct Panel: View {
     busy = true
     Task {
       defer { busy = false }
-      var remaining = [URL]()
       do {
         let app = try SessionTerminal.cmux.resolve()
-        var jobs = [(String, String, [CmuxPlan.Tab], [URL])]()
-        for group in plan.groups {
-          let tabs = group.tabs.filter {
-            batchIDs.contains($0.id) && !TerminalSession.runningInCmux($0.id)
-          }
-          if tabs.isEmpty { continue }
-          var files = [URL]()
-          for tab in tabs {
-            let agent = tab.session.assistant
-            guard TerminalSession.locate(agent.binary) != nil else {
-              throw TrackerFailure("Install " + agent.rawValue + " first.")
-            }
-            guard !tab.missing else { throw TrackerFailure("Choose a working folder.") }
-            let url = try tab.session.command(cmux: app)
-            remaining.append(url)
-            files.append(url)
-          }
-          jobs.append((group.name, try CmuxPlan.layout(files), tabs, files))
-        }
-        guard !jobs.isEmpty else {
-          throw TrackerFailure("The selected topics are already running.")
-        }
-        for (name, layout, tabs, files) in jobs {
-          try await SessionTerminal.openCmux(
-            app, ["new-workspace", "--name", name, "--focus", "false", "--layout", layout])
-          remaining.removeFirst(files.count)
-          batchIDs.subtract(tabs.map(\.id))
-        }
+        try await plan.launch(
+          selected: batchIDs,
+          run: { try await SessionTerminal.openCmux(app, $0) },
+          opened: { batchIDs.remove($0) })
         sheet = ""
       } catch {
-        for file in remaining { try? FileManager.default.removeItem(at: file) }
         problem = error.localizedDescription
       }
     }
   }
 
-  func resumeChoice(_ id: Int) -> Binding<Bool> {
+  func resumeChoice(_ id: String) -> Binding<Bool> {
     Binding(
       get: { !excludedRecords.contains(id) },
       set: { resume in
@@ -1346,10 +1263,11 @@ struct Panel: View {
       data: data, executable: store.executable, assistant: batchAssistant ?? defaultAssistant,
       fallback: directory,
       automatic: batchAssistant == nil, excludedRecords: excludedRecords)
-    let selectedTabs = plan.tabs.filter { batchIDs.contains($0.id) }
-    let available = Set(plan.tabs.map(\.id)).subtracting(runningIDs)
-    let choices = plan.tabs.filter { available.contains($0.id) }.compactMap { $0.savedID }.map(
-      resumeChoice)
+    let selectedWorkspaces = plan.workspaces.filter { batchIDs.contains($0.id) }
+    let available = Set(plan.workspaces.map(\.id)).subtracting(runningIDs)
+    let choices = plan.workspaces.filter { available.contains($0.id) }.compactMap { $0.savedID }
+      .map(
+        resumeChoice)
     return VStack(alignment: .leading, spacing: 16) {
       HStack {
         Label("Start in cmux", systemImage: "terminal").font(.title2.bold())
@@ -1370,7 +1288,7 @@ struct Panel: View {
           )
       }
       HStack {
-        Text("One workspace per area · One tab per topic").foregroundStyle(muted)
+        Text("One group per area · One workspace per topic").foregroundStyle(muted)
         Spacer()
         Button(batchIDs == available ? "Clear selection" : "Select all") {
           batchIDs = batchIDs == available ? [] : available
@@ -1380,31 +1298,31 @@ struct Panel: View {
         VStack(alignment: .leading, spacing: 12) {
           ForEach(plan.groups) { group in
             Text(group.name).fontWeight(.semibold).foregroundStyle(accent)
-            ForEach(group.tabs) { tab in
+            ForEach(group.workspaces) { job in
               HStack(spacing: 12) {
                 Toggle(
                   isOn: Binding(
-                    get: { batchIDs.contains(tab.id) },
+                    get: { batchIDs.contains(job.id) },
                     set: { value in
-                      if value { batchIDs.insert(tab.id) } else { batchIDs.remove(tab.id) }
+                      if value { batchIDs.insert(job.id) } else { batchIDs.remove(job.id) }
                     })
                 ) {
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(tab.topic.title).lineLimit(1)
+                    Text(job.topic.title).lineLimit(1)
                     HStack(spacing: 5) {
-                      Text(tab.session.assistant.rawValue).fontWeight(.medium).fixedSize()
+                      Text(job.session.assistant.rawValue).fontWeight(.medium).fixedSize()
                       Text("·")
-                      Text(tab.missing ? "Choose a folder below" : tab.session.directory.path)
+                      Text(job.missing ? "Choose a folder below" : job.session.directory.path)
                         .lineLimit(1).truncationMode(.middle)
                     }.font(.caption).foregroundStyle(muted)
                   }.frame(maxWidth: .infinity, alignment: .leading)
-                }.disabled(runningIDs.contains(tab.id))
-                if runningIDs.contains(tab.id) {
+                }.disabled(runningIDs.contains(job.id))
+                if runningIDs.contains(job.id) {
                   Text("Running").font(.caption).foregroundStyle(muted)
-                } else if let id = tab.savedID {
+                } else if let id = job.savedID {
                   Toggle("Resume", isOn: resumeChoice(id))
                     .fixedSize().controlSize(.small)
-                    .accessibilityLabel("Resume \(tab.topic.title)")
+                    .accessibilityLabel("Resume \(job.topic.title)")
                     .help("Uncheck to start a fresh conversation for this topic.")
                 } else {
                   Text("New").font(.caption).foregroundStyle(muted)
@@ -1421,16 +1339,20 @@ struct Panel: View {
         Spacer()
         Button("Choose…") { chooseDirectory() }
       }
-      if Set(selectedTabs.map { $0.session.directory.path }).count < selectedTabs.count {
+      if Set(selectedWorkspaces.map { $0.session.directory.path }).count < selectedWorkspaces.count
+      {
         Text("Some sessions share a folder. Concurrent edits may conflict.").foregroundStyle(amber)
           .font(.callout)
       }
       HStack {
         Spacer()
         Button("Cancel") { sheet = "" }.keyboardShortcut(.cancelAction)
-        Button("Open \(selectedTabs.count) tabs") { launchBatch(plan) }
-          .buttonStyle(.borderedProminent).disabled(
-            selectedTabs.isEmpty || selectedTabs.contains { $0.missing })
+        Button(
+          selectedWorkspaces.count == 1
+            ? "Open workspace" : "Open \(selectedWorkspaces.count) workspaces"
+        ) { launchBatch(plan) }
+        .buttonStyle(.borderedProminent).disabled(
+          selectedWorkspaces.isEmpty || selectedWorkspaces.contains { $0.missing })
       }.controlSize(.large)
     }.padding(24).frame(width: 550).tint(accent)
   }
@@ -1446,7 +1368,7 @@ struct Panel: View {
     busy = true
     Task {
       defer { busy = false }
-      var promoted: Int?
+      var promoted: String?
       do {
         let targetTerminal = terminal
         let agent = assistant
@@ -1469,7 +1391,7 @@ struct Panel: View {
         let session = TerminalSession(
           executable: store.executable, directory: folder, workspace: scope,
           topic: promoted ?? id, objective: objective, assistant: agent,
-          resume: record == 0 ? nil : record)
+          resume: record == "" ? nil : record)
         let command = try session.command()
         do {
           try await targetTerminal.open(command, using: app)
@@ -1479,7 +1401,7 @@ struct Panel: View {
         }
         sheet = ""
       } catch {
-        problem = (promoted.map { "Saved as topic #\($0). " } ?? "") + error.localizedDescription
+        problem = (promoted.map { _ in "Topic saved. " } ?? "") + error.localizedDescription
       }
     }
   }
@@ -1497,14 +1419,14 @@ struct Panel: View {
           Text(
             fromInbox
               ? "New topic from Inbox · " + workspace.capitalized
-              : "\(workspace.capitalized)  /  #\(selected)  ·  \(topic.title)"
+              : "\(workspace.capitalized)  /  \(topic.title)"
           )
           .foregroundStyle(muted).lineLimit(2)
         }
       }
       if !fromInbox && !topic.conversations.isEmpty {
         Picker("Conversation", selection: $record) {
-          Text("Start fresh").tag(0)
+          Text("Start fresh").tag("")
           ForEach(topic.conversations) { saved in
             Text(saved.assistant + " · " + saved.last_used + " UTC").tag(saved.id)
           }
@@ -1543,7 +1465,7 @@ struct Panel: View {
             }
             .disabled(directory.isEmpty)
             if !fromInbox {
-              Button("Use for topic #\(selected)") {
+              Button("Use for this topic") {
                 folders.setTopic(directory)
                 folderNote = "Topic default saved"
               }
@@ -1559,7 +1481,7 @@ struct Panel: View {
               resetDirectory()
             }
             .disabled(folders.workspacePath == nil)
-          }.menuStyle(.borderlessButton).fixedSize().disabled(record != 0)
+          }.menuStyle(.borderlessButton).fixedSize().disabled(record != "")
         }
         HStack(spacing: 10) {
           icon("folder", accent)
@@ -1570,7 +1492,7 @@ struct Panel: View {
           }
           Spacer()
           Button(directory.isEmpty ? "Choose…" : "Change…") { chooseDirectory() }.disabled(
-            record != 0)
+            record != "")
         }.padding(.horizontal, 12).frame(height: 54)
           .background(.white, in: .rect(cornerRadius: 10))
           .overlay(RoundedRectangle(cornerRadius: 10).stroke(line))
@@ -1578,7 +1500,7 @@ struct Panel: View {
       VStack(alignment: .leading, spacing: 8) {
         Text("For this session").fontWeight(.semibold)
         HStack(spacing: 18) {
-          if record == 0 {
+          if record == "" {
             LaunchOptions(assistant: $assistant, terminal: $terminal)
           } else {
             Text(assistant.rawValue)
@@ -1593,7 +1515,7 @@ struct Panel: View {
         Spacer()
         Button("Cancel") { sheet = "" }.keyboardShortcut(.cancelAction)
         Button(
-          fromInbox ? "Create topic and start" : record == 0 ? "Start session" : "Resume session"
+          fromInbox ? "Create topic and start" : record == "" ? "Start session" : "Resume session"
         ) { launch(title, objective) }
         .keyboardShortcut(.defaultAction).disabled(
           directory.isEmpty || (fromInbox && title.isEmpty))
@@ -1637,12 +1559,18 @@ struct Panel: View {
       } else if sheet == "Remove area" {
         Text(
           "Remove “" + draft
-            + "”? Its topics will move to Uncategorized. Subtopics will stay with their parents.")
+            + "”? Its topics will move to Uncategorized.")
       } else if sheet == "Move topic" {
         Text(draft).fontWeight(.medium)
         locationPicker
-      } else if sheet == "New area" || sheet == "Rename area" {
+      } else if sheet == "New area" || sheet == "Edit area" {
         TextField("Area name", text: $draft).textFieldStyle(.roundedBorder)
+        Picker("Parent area", selection: $parentDraft) {
+          Text("Top level").tag("")
+          ForEach(areas.filter { !areas.lineage($0.id).contains(areaDraft) }) { area in
+            Text(area.path).tag(area.id)
+          }
+        }
       } else if sheet == "New topic" || sheet == "Promote to topic" {
         TextField("Topic title", text: $draft).textFieldStyle(.roundedBorder)
         if sheet == "New topic" { locationPicker }
@@ -1699,14 +1627,14 @@ struct Panel: View {
       .frame(minWidth: collapsed ? 730 : 980, minHeight: 610)
       .onChange(of: filter) { _, _ in
         if !visible.contains(where: { $0.id == selected }) {
-          select(visible.first?.id ?? 0)
+          select(visible.first?.id ?? "")
         } else {
           tab = 0
         }
       }
       .onChange(of: visible.map(\.id)) { _, _ in
         if !visible.contains(where: { $0.id == selected }) {
-          select(outline.navigable.first?.id ?? visible.first?.id ?? 0)
+          select(outline.navigable.first?.id ?? visible.first?.id ?? "")
         }
       }
       .disabled(busy)
@@ -1771,7 +1699,7 @@ struct Panel: View {
                   ForEach(
                     scoped.filter { !$0.retired && (sheet != "Connect topic" || $0.id != selected) }
                   ) { t in
-                    Button("#" + String(t.id) + "  " + t.title) {
+                    Button(t.title) {
                       if sheet == "Connect topic" {
                         commit(["link", String(selected), relation, String(t.id)])
                       } else if let item = current {
@@ -1811,7 +1739,7 @@ struct Panel: View {
   }
   var actions: TrackerActions {
     TrackerActions(
-      spaces: spaces, hasTopic: selected != 0,
+      spaces: spaces, hasTopic: selected != "",
       refresh: { reload() }, create: { present("New topic") }, search: focusSearch,
       inbox: openInbox, capture: { present("Quick capture") },
       switchSpace: switchSpace, move: moveTopic,

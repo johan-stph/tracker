@@ -1,16 +1,12 @@
-use super::Session;
+use super::{Session, new_id};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
 impl Session<'_> {
     pub fn areas(&self) -> Result<Value> {
-        Ok(json!(self.db().query(
-            "select id,name from area where workspace=? order by name",
-            &[self.workspace]
-        )?))
+        Ok(json!(self.db().query("select id,name,parent,path,depth from area_tree where workspace=? order by path collate nocase",&[self.workspace])?))
     }
-
-    pub fn save_area(&self, id: &str, name: &str) -> Result<Value> {
+    pub fn save_area(&self, id: &str, name: &str, parent: Option<&str>) -> Result<Value> {
         let name = name.trim();
         ensure!(
             !name.is_empty()
@@ -18,79 +14,96 @@ impl Session<'_> {
                 && !name.contains(['\n', '\r']),
             "Choose a nonempty area name other than Uncategorized"
         );
-        let result = if id.is_empty() {
-            self.db().one(
-                "insert into area(workspace,name) values(?,?) returning *",
-                &[self.workspace, name],
-            )
-        } else {
-            self.db().one(
-                "update area set name=? where workspace=? and id=? returning *",
-                &[name, self.workspace, id],
-            )
-        };
-        result.map_err(|e| {
-            if e.to_string().contains("UNIQUE constraint") {
-                anyhow::anyhow!("An area with this name already exists")
-            } else {
-                e
-            }
-        })
+        self.store
+            .transaction(|| {
+                let w = self.workspace;
+                if id.is_empty() {
+                    self.db().one(
+                        "insert into area values(?,?,?,nullif(?,'')) returning *",
+                        &[&new_id(), w, name, parent.unwrap_or("")],
+                    )
+                } else {
+                    if let Some(p) = parent {
+                        return self.reparent(id, p, Some(name));
+                    }
+                    self.db().one(
+                        "update area set name=? where workspace=? and id=? returning *",
+                        &[name, w, id],
+                    )
+                }
+            })
+            .map_err(|e| {
+                if e.to_string().contains("UNIQUE constraint") {
+                    anyhow::anyhow!("An area with this name already exists here")
+                } else {
+                    e
+                }
+            })
     }
-
-    pub fn remove_area(&self, id: &str) -> Result<Value> {
-        self.db().one(
-            "delete from area where workspace=? and id=? returning *",
-            &[self.workspace, id],
-        )
+    pub fn move_area(&self, id: &str, parent: &str) -> Result<Value> {
+        self.store.transaction(|| self.reparent(id, parent, None))
     }
-
-    pub fn create_in(&self, title: &str, parent: &str, area: &str) -> Result<Value> {
-        self.store.transaction(|| {
-            let topic = self.create(title, "")?;
-            self.place(&topic["id"].to_string(), parent, area)
-        })
-    }
-
-    pub fn move_topic(&self, id: &str, parent: &str, area: &str) -> Result<Value> {
-        self.store.transaction(|| self.place(id, parent, area))
-    }
-
-    fn place(&self, id: &str, parent: &str, area: &str) -> Result<Value> {
+    fn reparent(&self, id: &str, parent: &str, name: Option<&str>) -> Result<Value> {
         let w = self.workspace;
-        self.topic(id)?;
-        ensure!(
-            parent.is_empty() || area.is_empty(),
-            "Choose either a parent or an area"
-        );
         if !parent.is_empty() {
-            self.topic(parent)?;
-            let cycle = self.db().query(
-                "with recursive ancestors(id,parent) as (
-                select id,parent from topic where workspace=? and id=?
-                union select t.id,t.parent from topic t join ancestors a on t.id=a.parent
-            ) select id from ancestors where id=cast(? as integer)",
-                &[w, parent, id],
-            )?;
+            let row = self
+                .db()
+                .one(
+                    "with recursive ancestors(id,parent) as (
+                select id,parent from area where workspace=? and id=?
+                union all select a.id,a.parent from area a join ancestors p on a.id=p.parent
+            ) select max(id=?) as cycle from ancestors having count(*)>0",
+                    &[w, parent, id],
+                )
+                .context("Unknown parent area")?;
             ensure!(
-                cycle.is_empty(),
-                "A topic cannot be moved under itself or its descendants"
+                row["cycle"] == 0,
+                "Cannot move an area inside itself or a descendant"
             );
         }
-        self.db().query(
-            "delete from topic_area where workspace=? and topic=?",
-            &[w, id],
-        )?;
-        if !area.is_empty() {
-            self.db()
-                .one("select id from area where workspace=? and id=?", &[w, area])
-                .context("Unknown area in this workspace")?;
+        self.db().one(
+            "update area set parent=nullif(?,''),name=coalesce(nullif(?,''),name) where workspace=? and id=? returning *",
+            &[parent,name.unwrap_or(""), w, id],
+        )
+    }
+    pub fn remove_area(&self, id: &str) -> Result<Value> {
+        self.store.transaction(|| {
+            let w = self.workspace;
+            ensure!(
+                self.db()
+                    .query(
+                        "select id from area where workspace=? and parent=? limit 1",
+                        &[w, id]
+                    )?
+                    .is_empty(),
+                "Move or remove subareas first"
+            );
             self.db().query(
-                "insert into topic_area(workspace,topic,area_id) values(?,?,?)",
-                &[w, id, area],
+                "update topic set area_id=null where workspace=? and area_id=?",
+                &[w, id],
             )?;
-        }
-        self.db().query("update topic set parent=nullif(?,''),updated_at=current_timestamp where workspace=? and id=?",&[parent,w,id])?;
-        self.topic(id)
+            self.db().one(
+                "delete from area where workspace=? and id=? returning *",
+                &[w, id],
+            )
+        })
+    }
+    pub fn create(&self, title: &str, area: &str) -> Result<Value> {
+        self.store.transaction(|| self.insert_topic(title, area))
+    }
+    pub(super) fn insert_topic(&self, title: &str, area: &str) -> Result<Value> {
+        ensure!(!title.trim().is_empty(), "empty title");
+        let id = new_id();
+        self.db().query(
+            "insert into topic(id,workspace,title,area_id) values(?,?,?,nullif(?,''))",
+            &[&id, self.workspace, title, area],
+        )?;
+        self.topic(&id)
+    }
+    pub fn move_topic(&self, id: &str, area: &str) -> Result<Value> {
+        self.store.transaction(||{
+            self.db().query("update topic set area_id=nullif(?,''),updated_at=current_timestamp where workspace=? and id=?",&[area,self.workspace,id])?;
+            self.topic(id)
+        })
     }
 }
