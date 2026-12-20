@@ -461,6 +461,7 @@ struct CmuxPlan {
   struct Tab: Identifiable {
     let topic: Topic
     let session: TerminalSession
+    let savedID: Int?
     let missing: Bool
     var id: Int { topic.id }
   }
@@ -473,7 +474,8 @@ struct CmuxPlan {
   var tabs: [Tab] { groups.flatMap(\.tabs) }
 
   init(
-    data: WorkspaceData, executable: URL, assistant: Assistant, fallback: String, resume: Bool,
+    data: WorkspaceData, executable: URL, assistant: Assistant, fallback: String,
+    automatic: Bool = false, excludedRecords: Set<Int> = [],
     defaults: UserDefaults = .standard
   ) {
     let tree = TopicOutline(
@@ -481,15 +483,17 @@ struct CmuxPlan {
     groups = tree.groups.compactMap { group in
       let tabs = group.rows.map { row in
         let t = row.topic
-        let saved = resume ? t.conversations.first { $0.assistant == assistant.binary } : nil
+        let latest = t.conversations.first { automatic || $0.assistant == assistant.binary }
+        let saved = latest.flatMap { excludedRecords.contains($0.id) ? nil : $0 }
+        let agent = Assistant.allCases.first { $0.binary == saved?.assistant } ?? assistant
         let preferred = SessionFolders(workspace: data.name, topic: t.id, defaults: defaults)
           .preferred
         let path = saved?.directory ?? (preferred.isEmpty ? fallback : preferred)
         let session = TerminalSession(
           executable: executable, directory: URL(fileURLWithPath: path.isEmpty ? "/" : path),
-          workspace: data.name, topic: t.id, objective: "", assistant: assistant, resume: saved?.id,
+          workspace: data.name, topic: t.id, objective: "", assistant: agent, resume: saved?.id,
           cmuxTab: "#\(t.id) " + t.title)
-        return Tab(topic: t, session: session, missing: path.isEmpty)
+        return Tab(topic: t, session: session, savedID: latest?.id, missing: path.isEmpty)
       }
       return tabs.isEmpty ? nil : Group(name: data.name + " · " + group.area.name, tabs: tabs)
     }

@@ -1274,13 +1274,14 @@ struct Panel: View {
   }
   @State var batchIDs: Set<Int> = []
   @State var runningIDs: Set<Int> = []
-  @State var resumeBatch = true
+  @State var batchAssistant: Assistant?
+  @State var excludedRecords: Set<Int> = []
   @State var record = 0
 
   func previewBatch(_ area: Int? = nil) {
-    assistant = defaultAssistant
+    batchAssistant = nil
     directory = ""
-    resumeBatch = true
+    excludedRecords.removeAll()
     let active = topics.filter { !$0.retired }
     runningIDs = Set(active.filter { TerminalSession.runningInCmux($0.id) }.map(\.id))
     batchIDs = Set(active.filter { area == nil || ($0.area_id ?? 0) == area }.map(\.id))
@@ -1296,9 +1297,6 @@ struct Panel: View {
       var remaining = [URL]()
       do {
         let app = try SessionTerminal.cmux.resolve()
-        guard TerminalSession.locate(assistant.binary) != nil else {
-          throw TrackerFailure("Install " + assistant.rawValue + " first.")
-        }
         var jobs = [(String, String, [CmuxPlan.Tab], [URL])]()
         for group in plan.groups {
           let tabs = group.tabs.filter {
@@ -1307,6 +1305,10 @@ struct Panel: View {
           if tabs.isEmpty { continue }
           var files = [URL]()
           for tab in tabs {
+            let agent = tab.session.assistant
+            guard TerminalSession.locate(agent.binary) != nil else {
+              throw TrackerFailure("Install " + agent.rawValue + " first.")
+            }
             guard !tab.missing else { throw TrackerFailure("Choose a working folder.") }
             let url = try tab.session.command(cmux: app)
             remaining.append(url)
@@ -1331,21 +1333,42 @@ struct Panel: View {
     }
   }
 
+  func resumeChoice(_ id: Int) -> Binding<Bool> {
+    Binding(
+      get: { !excludedRecords.contains(id) },
+      set: { resume in
+        if resume { excludedRecords.remove(id) } else { excludedRecords.insert(id) }
+      })
+  }
+
   func batchSheet(_ data: WorkspaceData) -> some View {
     let plan = CmuxPlan(
-      data: data, executable: store.executable, assistant: assistant, fallback: directory,
-      resume: resumeBatch)
+      data: data, executable: store.executable, assistant: batchAssistant ?? defaultAssistant,
+      fallback: directory,
+      automatic: batchAssistant == nil, excludedRecords: excludedRecords)
     let selectedTabs = plan.tabs.filter { batchIDs.contains($0.id) }
     let available = Set(plan.tabs.map(\.id)).subtracting(runningIDs)
+    let choices = plan.tabs.filter { available.contains($0.id) }.compactMap { $0.savedID }.map(
+      resumeChoice)
     return VStack(alignment: .leading, spacing: 16) {
       HStack {
         Label("Start in cmux", systemImage: "terminal").font(.title2.bold())
         Spacer()
-        Picker("Assistant", selection: $assistant) {
-          ForEach(Assistant.allCases, id: \.self) { Text($0.rawValue) }
-        }.fixedSize()
+        Picker("Assistant", selection: $batchAssistant) {
+          Text("Auto").tag(nil as Assistant?)
+          ForEach(Assistant.allCases, id: \.self) { Text($0.rawValue).tag(Optional($0)) }
+        }.fixedSize().help(
+          "Auto resumes each topic’s last assistant and starts new sessions with "
+            + defaultAssistant.rawValue + ".")
       }
-      Toggle("Resume saved conversations when available", isOn: $resumeBatch)
+      if choices.isEmpty {
+        Text("No saved conversations available for this selection.").foregroundStyle(muted)
+      } else {
+        Toggle("Resume all saved conversations", sources: choices, isOn: \.self)
+          .help(
+            "Apply to all available conversations. Uncheck Resume on any topic to start fresh."
+          )
+      }
       HStack {
         Text("One workspace per area · One tab per topic").foregroundStyle(muted)
         Spacer()
@@ -1358,26 +1381,35 @@ struct Panel: View {
           ForEach(plan.groups) { group in
             Text(group.name).fontWeight(.semibold).foregroundStyle(accent)
             ForEach(group.tabs) { tab in
-              Toggle(
-                isOn: Binding(
-                  get: { batchIDs.contains(tab.id) },
-                  set: { value in
-                    if value { batchIDs.insert(tab.id) } else { batchIDs.remove(tab.id) }
-                  })
-              ) {
-                HStack {
+              HStack(spacing: 12) {
+                Toggle(
+                  isOn: Binding(
+                    get: { batchIDs.contains(tab.id) },
+                    set: { value in
+                      if value { batchIDs.insert(tab.id) } else { batchIDs.remove(tab.id) }
+                    })
+                ) {
                   VStack(alignment: .leading, spacing: 3) {
                     Text(tab.topic.title).lineLimit(1)
-                    Text(tab.missing ? "Choose a folder below" : tab.session.directory.path)
-                      .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(muted)
-                  }
-                  Spacer()
-                  Text(
-                    runningIDs.contains(tab.id)
-                      ? "Running" : tab.session.resume == nil ? "New" : "Resume"
-                  ).font(.caption).foregroundStyle(muted)
+                    HStack(spacing: 5) {
+                      Text(tab.session.assistant.rawValue).fontWeight(.medium).fixedSize()
+                      Text("·")
+                      Text(tab.missing ? "Choose a folder below" : tab.session.directory.path)
+                        .lineLimit(1).truncationMode(.middle)
+                    }.font(.caption).foregroundStyle(muted)
+                  }.frame(maxWidth: .infinity, alignment: .leading)
+                }.disabled(runningIDs.contains(tab.id))
+                if runningIDs.contains(tab.id) {
+                  Text("Running").font(.caption).foregroundStyle(muted)
+                } else if let id = tab.savedID {
+                  Toggle("Resume", isOn: resumeChoice(id))
+                    .fixedSize().controlSize(.small)
+                    .accessibilityLabel("Resume \(tab.topic.title)")
+                    .help("Uncheck to start a fresh conversation for this topic.")
+                } else {
+                  Text("New").font(.caption).foregroundStyle(muted)
                 }
-              }.disabled(runningIDs.contains(tab.id))
+              }
             }
           }
         }.padding(14)

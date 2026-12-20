@@ -57,6 +57,39 @@ struct Integration {
     } catch { precondition(error.localizedDescription.contains("handover changed")) }
   }
 
+  static func testMixedBatch(_ executable: URL) throws {
+    let topics = [1, 2, 3].map { id in
+      ["id": id, "title": "Topic", "revision": 0, "handover": "", "updated_at": ""] as [String: Any]
+    }
+    let records = [1, 2].map { id in
+      [
+        "id": id + 10, "topic": id, "assistant": id == 1 ? "codex" : "claude",
+        "directory": "/saved", "last_used": "",
+      ]
+        as [String: Any]
+    }
+    let raw = try JSONSerialization.data(
+      withJSONObject: [
+        "workspace": "example", "topics": topics, "conversations": records, "areas": [],
+        "items": [],
+        "deleted": [], "inbox": [], "archived": [], "edges": [], "handovers": [],
+      ] as [String: Any])
+    let data = WorkspaceData(try JSONDecoder().decode(Snapshot.self, from: raw))
+    let plan = CmuxPlan(
+      data: data, executable: executable, assistant: .codex, fallback: "/fresh",
+      automatic: true, excludedRecords: [11], defaults: UserDefaults(suiteName: UUID().uuidString)!)
+    precondition(plan.tabs.map { $0.session.assistant } == [.codex, .claude, .codex])
+    let all = CmuxPlan(
+      data: data, executable: executable, assistant: .codex, fallback: "/fresh", automatic: true)
+    precondition(all.tabs.map { $0.session.resume } == [11, 12, nil])
+    let codexOnly = CmuxPlan(
+      data: data, executable: executable, assistant: .codex, fallback: "/fresh")
+    precondition(codexOnly.tabs.map(\.savedID) == [11, nil, nil])
+    precondition(plan.tabs.map(\.savedID) == [11, 12, nil])
+    precondition(plan.tabs.map { $0.session.resume } == [nil, 12, nil])
+    precondition(plan.tabs.map { $0.session.directory.path } == ["/fresh", "/saved", "/fresh"])
+  }
+
   static func testAreas(_ store: TrackerStore) async throws {
     let w = "tracker"
     try await store.change(w, ["area", "", "UI"])
@@ -137,6 +170,7 @@ struct Integration {
         && one.entries.first?.caption == "Label")
     let two = after.topics.first { $0.id == 2 }!
     precondition(two.related[1] == "blocked-by" && two.entries.first?.caption == "Sample subject")
+    try testMixedBatch(store.executable)
     try await testCache(store, helper: helper)
     try await testAreas(store)
     let folder = URL(fileURLWithPath: root).appendingPathComponent("Sam's project")
@@ -175,13 +209,14 @@ struct Integration {
       try fm.removeItem(at: folder.appendingPathComponent("prompt"))
       let snapshot = try await store.load(w)[w]!
       let plan = CmuxPlan(
-        data: snapshot, executable: store.executable, assistant: agent, fallback: "", resume: true,
+        data: snapshot, executable: store.executable, assistant: agent, fallback: "",
         defaults: defaults)
       precondition(plan.tabs.allSatisfy { !$0.topic.retired })
       let tab = plan.tabs.first { $0.id == 2 }!
       precondition(!tab.missing && tab.session.resume != nil)
       let fresh = CmuxPlan(
-        data: snapshot, executable: store.executable, assistant: agent, fallback: "", resume: false,
+        data: snapshot, executable: store.executable, assistant: agent, fallback: "",
+        excludedRecords: Set(plan.tabs.compactMap(\.savedID)),
         defaults: defaults)
       precondition(fresh.tabs.allSatisfy { $0.missing && $0.session.resume == nil })
       let restart = try tab.session.command()
