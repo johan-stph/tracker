@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
-use std::{env, process::Command};
+use std::env;
+mod conversation;
 use tracker_engine::{Store, home};
 const HELP: &str = include_str!("help.txt");
 mod skill;
@@ -80,7 +81,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["completions", shell] => {
-            let words = "skill workspace area move inbox snapshot rename handover list track create search show context add edit-item restore-item retire-item link retire restore findings propose pending approve reject start backup completions";
+            let words = "skill workspace area move inbox snapshot rename handover list track create search show context add edit-item restore-item retire-item link retire restore findings propose pending approve reject sessions start backup completions";
             match *shell {
                 "bash" => println!("complete -W '{words}' tracker"),
                 "zsh" => println!("compdef '_arguments \"1:command:({words})\"' tracker"),
@@ -145,7 +146,11 @@ fn run() -> Result<()> {
                     s.create_in(title, a.get(3).unwrap_or(&""), "")?
                 }
                 ["show" | "context", id] | ["show" | "context", id, "--history"] => {
-                    s.context(id, a.len() == 3)?
+                    let out = s.context(id, a.len() == 3)?;
+                    if a[0] == "context" {
+                        conversation::capture(&s, &w, id);
+                    }
+                    out
                 }
                 ["add" | "propose", id, k, v, ann @ ..] if ann.len() <= 1 => {
                     ensure!(!id.is_empty(), "topic required");
@@ -167,6 +172,7 @@ fn run() -> Result<()> {
                 ["pending"] | ["pending", _] => s.pending(a.get(1).unwrap_or(&""))?,
                 ["approve" | "reject", _, ..] => s.review(&args[1..], a[0] == "approve")?,
                 ["findings"] | ["findings", _] => json!(s.findings(a.get(1).unwrap_or(&""))?),
+                ["sessions", id] if !id.is_empty() => s.conversations(id)?,
                 ["start", args @ ..] => {
                     let (assistant, id, tail) = match args {
                         ["--assistant", name @ ("codex" | "claude"), id, tail @ ..] => {
@@ -175,6 +181,10 @@ fn run() -> Result<()> {
                         ["--assistant", ..] => bail!("expected --assistant codex|claude ID"),
                         [id, tail @ ..] => ("codex", id, tail),
                         [] => bail!("missing topic ID"),
+                    };
+                    let (resume, tail) = match tail {
+                        ["--resume", record, rest @ ..] => (Some(*record), rest),
+                        _ => (None, tail),
                     };
                     let dry = tail.last() == Some(&"--dry-run");
                     ensure!(tail.len() <= 1 + usize::from(dry), "quote the objective");
@@ -194,23 +204,22 @@ fn run() -> Result<()> {
                         exe.display()
                     );
                     if dry {
-                        json!({"prompt":prompt})
-                    } else {
-                        let mut paths = vec![exe.parent().unwrap().to_path_buf()];
-                        paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
-                        let mut command = Command::new(assistant);
-                        command
-                            .env("PATH", env::join_paths(paths)?)
-                            .env("TRACKER_HOME", root.canonicalize()?)
-                            .env("TRACKER_WORKSPACE", &w);
-                        if assistant == "codex" {
-                            command.arg("--");
+                        if let Some(record) = resume {
+                            s.conversation(id, record)?
+                        } else {
+                            json!({"prompt":prompt})
                         }
-                        let status = command
-                            .arg(prompt)
-                            .status()
-                            .with_context(|| format!("launching {assistant}"))?;
-                        ensure!(status.success(), "{assistant} exited with {status}");
+                    } else {
+                        let send_prompt = resume.is_none() || !tail.is_empty();
+                        conversation::launch(
+                            &s,
+                            &w,
+                            &root,
+                            id,
+                            assistant,
+                            send_prompt.then_some(prompt.as_str()),
+                            resume,
+                        )?;
                         return Ok(());
                     }
                 }

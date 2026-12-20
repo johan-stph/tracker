@@ -333,3 +333,36 @@ fn areas_and_branches() {
     assert!(t.ok(&["context", "4"])["topic"]["parent"].is_null());
     assert_eq!(t.ok(&["area", "list"])[0]["name"], "Core");
 }
+
+#[test]
+fn captured_sessions_are_bound_to_the_launch_topic() {
+    let t = Sandbox::new("session-routing");
+    t.ok(&["create", "Appearance"]);
+    t.ok(&["create", "Keyboard"]);
+    let capture = |topic: &str, thread: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_tracker"))
+            .env("TRACKER_HOME", &t.0)
+            .env("TRACKER_WORKSPACE", "other")
+            .env("TRACKER_CODEX_TOPIC", "1")
+            .env("TRACKER_LAUNCH_DIR", &t.0)
+            .env("CODEX_THREAD_ID", thread)
+            .args(["-w", "other", "context", topic, "--json"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+    };
+    let sid = "c6a9c5e0-5731-4d7e-91a6-c3eadbd9a3ea";
+    capture("2", sid);
+    capture("1", "invalid");
+    assert_eq!(t.ok(&["sessions", "1"]), serde_json::json!([]));
+    capture("1", sid);
+    capture("1", sid);
+    let history = t.ok(&["sessions", "1"]);
+    assert_eq!(history.as_array().unwrap().len(), 1);
+    assert_eq!(history[0]["session_id"], sid);
+    assert_eq!(t.ok(&["sessions", "2"]), serde_json::json!([]));
+    t.fail(&["start", "2", "--resume", "1", "--dry-run"]);
+    t.fail(&["start", "1", "--resume", "1"]); // Different working directory
+    t.ok(&["retire", "1"]);
+    t.fail(&["start", "1", "--resume", "1", "--dry-run"]);
+}

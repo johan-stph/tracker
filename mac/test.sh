@@ -7,14 +7,28 @@ cat > "$tmp/codex" <<'STUB'
 #!/bin/sh
 set -eu
 test "$TRACKER_WORKSPACE" = tracker
+if test "$1" = resume; then
+  test "$#" = 2
+  test "$2" = 12345678-1111-2222-3333-444444444444
+  exit
+fi
 test "$1" = --
+CODEX_THREAD_ID=12345678-1111-2222-3333-444444444444 "$TEST_HELPER" -w tracker context 2 --json >/dev/null
 printf %s "$2" > prompt
 STUB
 cat > "$tmp/claude" <<'STUB'
 #!/bin/sh
 set -eu
 test "$TRACKER_WORKSPACE" = tracker
-test "$#" = 1
+if test "$1" = --resume; then
+  test "$#" = 2
+  test "$2" = "$(cat claude-id)"
+  exit
+fi
+test "$#" = 3
+printf %s "$2" > claude-id
+test "$1" = --session-id
+shift 2
 case "$1" in -*) exit 1 ;; esac
 printf %s "$1" > prompt
 STUB

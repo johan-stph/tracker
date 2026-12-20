@@ -173,9 +173,28 @@ struct Integration {
       precondition(
         prompt.contains("workspace tracker, primary topic 2") && prompt.hasSuffix(objective))
       try fm.removeItem(at: folder.appendingPathComponent("prompt"))
+      let snapshot = try await store.load(w)[w]!
+      let plan = CmuxPlan(
+        data: snapshot, executable: store.executable, assistant: agent, fallback: "", resume: true,
+        defaults: defaults)
+      precondition(plan.tabs.allSatisfy { !$0.topic.retired })
+      let tab = plan.tabs.first { $0.id == 2 }!
+      precondition(!tab.missing && tab.session.resume != nil)
+      let fresh = CmuxPlan(
+        data: snapshot, executable: store.executable, assistant: agent, fallback: "", resume: false,
+        defaults: defaults)
+      precondition(fresh.tabs.allSatisfy { $0.missing && $0.session.resume == nil })
+      let restart = try tab.session.command()
+      let layout = try CmuxPlan.layout([restart])
+      precondition(layout.contains("terminal") && !layout.contains(objective))
+      let resumed = Process()
+      resumed.executableURL = restart
+      try resumed.run()
+      resumed.waitUntilExit()
+      precondition(resumed.terminationStatus == 0 && !fm.fileExists(atPath: restart.path))
     }
     print(
-      "Desktop integration passed, including folder defaults and simulated Codex and Claude launches."
+      "Desktop integration passed, including folder defaults and simulated Codex and Claude launches and resumes."
     )
   }
 }

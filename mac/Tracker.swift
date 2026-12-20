@@ -77,19 +77,24 @@ extension SessionTerminal {
       config.arguments = ["-e", script.path]
       _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
     case .cmux:
-      let process = Process()
-      process.executableURL = app
-      process.arguments = ["new-workspace", "--command", TerminalSession.quote(script.path)]
-      let status = try await withCheckedThrowingContinuation {
-        (reply: CheckedContinuation<Int32, Error>) in
-        process.terminationHandler = { reply.resume(returning: $0.terminationStatus) }
-        do { try process.run() } catch { reply.resume(throwing: error) }
-      }
-      guard status == 0 else {
-        throw TrackerFailure(
-          "Could not create a cmux workspace. Check that cmux is running and allows external CLI access."
-        )
-      }
+      try await Self.openCmux(
+        app, ["new-workspace", "--command", TerminalSession.quote(script.path)])
+    }
+  }
+
+  @MainActor static func openCmux(_ app: URL, _ args: [String]) async throws {
+    let process = Process()
+    process.executableURL = app
+    process.arguments = args
+    let status = try await withCheckedThrowingContinuation {
+      (reply: CheckedContinuation<Int32, Error>) in
+      process.terminationHandler = { reply.resume(returning: $0.terminationStatus) }
+      do { try process.run() } catch { reply.resume(throwing: error) }
+    }
+    guard status == 0 else {
+      throw TrackerFailure(
+        "Could not create a cmux workspace. Check that cmux is running and allows external CLI access."
+      )
     }
   }
 }
@@ -426,8 +431,10 @@ struct Panel: View {
       } label: {
         icon("plus").frame(height: 26)
       }.help("New topic in " + area.name).accessibilityLabel("New topic in " + area.name)
-      if area.id != 0 {
-        Menu {
+      Menu {
+        Button("Start area in cmux…") { previewBatch(area.id) }.disabled(
+          filter != 0 || group.count == 0)
+        if area.id != 0 {
           Button("Rename area…") {
             present("Rename area", area.name)
             areaDraft = area.id
@@ -436,10 +443,10 @@ struct Panel: View {
             present("Remove area", area.name)
             areaDraft = area.id
           }
-        } label: {
-          icon("ellipsis")
-        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-      }
+        }
+      } label: {
+        icon("ellipsis")
+      }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
     }.padding(.horizontal, 6).frame(height: 32)
       .background(dropTarget == key ? accent.opacity(0.12) : .clear, in: .rect(cornerRadius: 8))
       .contentShape(Rectangle())
@@ -550,6 +557,7 @@ struct Panel: View {
     areaDraft = 0
     parentDraft = 0
     if name == "Start session" {
+      record = 0
       assistant = defaultAssistant
       terminal = defaultTerminal
       resetDirectory()
@@ -801,6 +809,11 @@ struct Panel: View {
           ).foregroundStyle(accent)
         }
         Spacer()
+        Button {
+          previewBatch()
+        } label: {
+          Label("cmux", systemImage: "terminal").foregroundStyle(accent)
+        }.help("Start multiple topics in cmux").disabled(!topics.contains { !$0.retired })
         Button {
           reload()
         } label: {
@@ -1259,6 +1272,137 @@ struct Panel: View {
       folderNote = "This session only"
     }
   }
+  @State var batchIDs: Set<Int> = []
+  @State var runningIDs: Set<Int> = []
+  @State var resumeBatch = true
+  @State var record = 0
+
+  func previewBatch(_ area: Int? = nil) {
+    assistant = defaultAssistant
+    directory = ""
+    resumeBatch = true
+    let active = topics.filter { !$0.retired }
+    runningIDs = Set(active.filter { TerminalSession.runningInCmux($0.id) }.map(\.id))
+    batchIDs = Set(active.filter { area == nil || ($0.area_id ?? 0) == area }.map(\.id))
+      .subtracting(runningIDs)
+    present("Start in cmux")
+  }
+
+  func launchBatch(_ plan: CmuxPlan) {
+    guard !busy else { return }
+    busy = true
+    Task {
+      defer { busy = false }
+      var remaining = [URL]()
+      do {
+        let app = try SessionTerminal.cmux.resolve()
+        guard TerminalSession.locate(assistant.binary) != nil else {
+          throw TrackerFailure("Install " + assistant.rawValue + " first.")
+        }
+        var jobs = [(String, String, [CmuxPlan.Tab], [URL])]()
+        for group in plan.groups {
+          let tabs = group.tabs.filter {
+            batchIDs.contains($0.id) && !TerminalSession.runningInCmux($0.id)
+          }
+          if tabs.isEmpty { continue }
+          var files = [URL]()
+          for tab in tabs {
+            guard !tab.missing else { throw TrackerFailure("Choose a working folder.") }
+            let url = try tab.session.command(cmux: app)
+            remaining.append(url)
+            files.append(url)
+          }
+          jobs.append((group.name, try CmuxPlan.layout(files), tabs, files))
+        }
+        guard !jobs.isEmpty else {
+          throw TrackerFailure("The selected topics are already running.")
+        }
+        for (name, layout, tabs, files) in jobs {
+          try await SessionTerminal.openCmux(
+            app, ["new-workspace", "--name", name, "--focus", "false", "--layout", layout])
+          remaining.removeFirst(files.count)
+          batchIDs.subtract(tabs.map(\.id))
+        }
+        sheet = ""
+      } catch {
+        for file in remaining { try? FileManager.default.removeItem(at: file) }
+        problem = error.localizedDescription
+      }
+    }
+  }
+
+  func batchSheet(_ data: WorkspaceData) -> some View {
+    let plan = CmuxPlan(
+      data: data, executable: store.executable, assistant: assistant, fallback: directory,
+      resume: resumeBatch)
+    let selectedTabs = plan.tabs.filter { batchIDs.contains($0.id) }
+    let available = Set(plan.tabs.map(\.id)).subtracting(runningIDs)
+    return VStack(alignment: .leading, spacing: 16) {
+      HStack {
+        Label("Start in cmux", systemImage: "terminal").font(.title2.bold())
+        Spacer()
+        Picker("Assistant", selection: $assistant) {
+          ForEach(Assistant.allCases, id: \.self) { Text($0.rawValue) }
+        }.fixedSize()
+      }
+      Toggle("Resume saved conversations when available", isOn: $resumeBatch)
+      HStack {
+        Text("One workspace per area · One tab per topic").foregroundStyle(muted)
+        Spacer()
+        Button(batchIDs == available ? "Clear selection" : "Select all") {
+          batchIDs = batchIDs == available ? [] : available
+        }
+      }
+      ScrollView {
+        VStack(alignment: .leading, spacing: 12) {
+          ForEach(plan.groups) { group in
+            Text(group.name).fontWeight(.semibold).foregroundStyle(accent)
+            ForEach(group.tabs) { tab in
+              Toggle(
+                isOn: Binding(
+                  get: { batchIDs.contains(tab.id) },
+                  set: { value in
+                    if value { batchIDs.insert(tab.id) } else { batchIDs.remove(tab.id) }
+                  })
+              ) {
+                HStack {
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(tab.topic.title).lineLimit(1)
+                    Text(tab.missing ? "Choose a folder below" : tab.session.directory.path)
+                      .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(muted)
+                  }
+                  Spacer()
+                  Text(
+                    runningIDs.contains(tab.id)
+                      ? "Running" : tab.session.resume == nil ? "New" : "Resume"
+                  ).font(.caption).foregroundStyle(muted)
+                }
+              }.disabled(runningIDs.contains(tab.id))
+            }
+          }
+        }.padding(14)
+      }.frame(height: 260).background(.white, in: .rect(cornerRadius: 10))
+      HStack {
+        Label(
+          directory.isEmpty ? "For topics without a saved folder" : directory, systemImage: "folder"
+        ).lineLimit(1).truncationMode(.middle)
+        Spacer()
+        Button("Choose…") { chooseDirectory() }
+      }
+      if Set(selectedTabs.map { $0.session.directory.path }).count < selectedTabs.count {
+        Text("Some sessions share a folder. Concurrent edits may conflict.").foregroundStyle(amber)
+          .font(.callout)
+      }
+      HStack {
+        Spacer()
+        Button("Cancel") { sheet = "" }.keyboardShortcut(.cancelAction)
+        Button("Open \(selectedTabs.count) tabs") { launchBatch(plan) }
+          .buttonStyle(.borderedProminent).disabled(
+            selectedTabs.isEmpty || selectedTabs.contains { $0.missing })
+      }.controlSize(.large)
+    }.padding(24).frame(width: 550).tint(accent)
+  }
+
   func launch(_ title: String, _ objective: String) {
     guard !busy else { return }
     let source = filter == 2 ? current : nil
@@ -1292,7 +1436,8 @@ struct Panel: View {
         }
         let session = TerminalSession(
           executable: store.executable, directory: folder, workspace: scope,
-          topic: promoted ?? id, objective: objective, assistant: agent)
+          topic: promoted ?? id, objective: objective, assistant: agent,
+          resume: record == 0 ? nil : record)
         let command = try session.command()
         do {
           try await targetTerminal.open(command, using: app)
@@ -1323,6 +1468,23 @@ struct Panel: View {
               : "\(workspace.capitalized)  /  #\(selected)  ·  \(topic.title)"
           )
           .foregroundStyle(muted).lineLimit(2)
+        }
+      }
+      if !fromInbox && !topic.conversations.isEmpty {
+        Picker("Conversation", selection: $record) {
+          Text("Start fresh").tag(0)
+          ForEach(topic.conversations) { saved in
+            Text(saved.assistant + " · " + saved.last_used + " UTC").tag(saved.id)
+          }
+        }.onChange(of: record) { _, id in
+          if let saved = topic.conversations.first(where: { $0.id == id }) {
+            assistant = saved.assistant == "claude" ? .claude : .codex
+            directory = saved.directory
+            folderNote = "Original session folder"
+          } else {
+            assistant = defaultAssistant
+            resetDirectory()
+          }
         }
       }
       if fromInbox {
@@ -1365,7 +1527,7 @@ struct Panel: View {
               resetDirectory()
             }
             .disabled(folders.workspacePath == nil)
-          }.menuStyle(.borderlessButton).fixedSize()
+          }.menuStyle(.borderlessButton).fixedSize().disabled(record != 0)
         }
         HStack(spacing: 10) {
           icon("folder", accent)
@@ -1375,7 +1537,8 @@ struct Panel: View {
             if !folderNote.isEmpty { Text(folderNote).font(.caption).foregroundStyle(muted) }
           }
           Spacer()
-          Button(directory.isEmpty ? "Choose…" : "Change…") { chooseDirectory() }
+          Button(directory.isEmpty ? "Choose…" : "Change…") { chooseDirectory() }.disabled(
+            record != 0)
         }.padding(.horizontal, 12).frame(height: 54)
           .background(.white, in: .rect(cornerRadius: 10))
           .overlay(RoundedRectangle(cornerRadius: 10).stroke(line))
@@ -1383,16 +1546,25 @@ struct Panel: View {
       VStack(alignment: .leading, spacing: 8) {
         Text("For this session").fontWeight(.semibold)
         HStack(spacing: 18) {
-          LaunchOptions(assistant: $assistant, terminal: $terminal)
+          if record == 0 {
+            LaunchOptions(assistant: $assistant, terminal: $terminal)
+          } else {
+            Text(assistant.rawValue)
+            Picker("Terminal", selection: $terminal) {
+              ForEach(SessionTerminal.allCases, id: \.self) { Text($0.rawValue) }
+            }
+          }
         }
       }
       Divider()
       HStack {
         Spacer()
         Button("Cancel") { sheet = "" }.keyboardShortcut(.cancelAction)
-        Button(fromInbox ? "Create topic and start" : "Start session") { launch(title, objective) }
-          .keyboardShortcut(.defaultAction).disabled(
-            directory.isEmpty || (fromInbox && title.isEmpty))
+        Button(
+          fromInbox ? "Create topic and start" : record == 0 ? "Start session" : "Resume session"
+        ) { launch(title, objective) }
+        .keyboardShortcut(.defaultAction).disabled(
+          directory.isEmpty || (fromInbox && title.isEmpty))
       }.controlSize(.large)
     }.padding(24).frame(width: 540).tint(accent)
   }
@@ -1549,6 +1721,8 @@ struct Panel: View {
         Group {
           if sheet == "Keyboard shortcuts" {
             shortcuts
+          } else if sheet == "Start in cmux", let data {
+            batchSheet(data)
           } else if sheet == "Start session" {
             sessionSheet
           } else if sheet == "File in topic" || sheet == "Connect topic" {
