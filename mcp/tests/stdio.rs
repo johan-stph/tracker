@@ -24,6 +24,9 @@ fn session() {
         json!({"method":"tools/call","params":{"name":"handover","arguments":{"id":1,"revision":0,"value":"stale"}},"id":8}),
         json!({"method":"tools/call","params":{"name":"context","arguments":{"id":1}},"id":5}),
         json!({"method":"tools/call","params":{"name":"approve"},"id":6}),
+        json!({"method":"tools/call","params":{"name":"create_area","arguments":{"name":"UI"}},"id":9}),
+        json!({"method":"tools/call","params":{"name":"move_topic","arguments":{"id":1,"area":1}},"id":10}),
+        json!({"method":"tools/call","params":{"name":"create_topic","arguments":{"title":"Appearance","parent":1}},"id":11}),
     ] {
         let mut line = line;
         line["jsonrpc"] = json!("2.0");
@@ -37,15 +40,19 @@ fn session() {
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
         .collect();
-    assert_eq!(lines.len(), 8);
+    assert_eq!(lines.len(), 11);
     assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
-    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 10);
     let context: Value =
         serde_json::from_str(lines[6]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(context["local"]["items"][1]["value"], "hello");
     assert_eq!(context["topic"]["handover"], "saved");
     assert_eq!(context["pending"], json!([]));
     assert_eq!(lines[7]["error"]["code"], -32602);
+    let child: Value =
+        serde_json::from_str(lines[10]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(child["area"], "UI");
+    assert_eq!(child["parent"], 1);
     fs_cleanup(dir)
 }
 fn fs_cleanup(dir: std::path::PathBuf) {

@@ -17,6 +17,10 @@ fn dispatch(store: &Store, workspace: &str, request: &str) -> Result<Value> {
     let s = store.session(workspace)?;
     match fields.as_slice() {
         ["snapshot"] => s.snapshot(),
+        ["area", id, name] => s.save_area(id, name),
+        ["removeArea", id] => s.remove_area(id),
+        ["create", title, parent, area] => s.create_in(title, parent, area),
+        ["move", id, parent, area] => s.move_topic(id, parent, area),
         ["create", title] => s.create(title, ""),
         ["rename", id, title] => s.rename(id, title),
         ["handover", id, revision, value] => s.edit_handover(id, revision, value),

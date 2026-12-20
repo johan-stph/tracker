@@ -294,3 +294,42 @@ fn direct_save_history_and_scope() {
     );
     assert_eq!(t.ok(&["pending"]), serde_json::json!([]));
 }
+
+#[test]
+fn areas_and_branches() {
+    let t = Sandbox::new("areas");
+    t.ok(&["workspace", "create", "work"]);
+    t.ok(&["area", "create", "UI"]);
+    t.fail(&["area", "create", " ui "]);
+    t.fail(&["area", "create", "Uncategorized"]);
+    t.ok(&["-w", "work", "area", "create", "UI"]);
+    t.ok(&["-w", "work", "create", "Separate"]);
+    t.fail(&["create", "Should roll back", "--area", "2"]);
+    assert_eq!(t.ok(&["list"]), serde_json::json!([]));
+    let root = t.ok(&["create", "Settings", "--area", "1"]);
+    assert_eq!(root["id"], 2);
+    t.ok(&["create", "Theme", "--parent", "2"]);
+    let leaf = t.ok(&["create", "Contrast", "--parent", "3"]);
+    assert_eq!(leaf["area"], "UI");
+    t.fail(&["move", "2", "--parent", "4"]);
+    t.fail(&["move", "2", "--parent", "02"]);
+    t.fail(&["move", "2", "--parent", "1"]);
+    t.fail(&["move", "2", "--area", "2"]);
+    t.fail(&["area", "remove", "2"]);
+    t.ok(&["area", "rename", "1", "Design"]);
+    assert_eq!(t.ok(&["search", "Design"]).as_array().unwrap().len(), 3);
+    t.ok(&["area", "create", "Core"]);
+    t.ok(&["move", "3", "--area", "3"]);
+    assert_eq!(t.ok(&["context", "4"])["topic"]["area"], "Core");
+    assert!(t.ok(&["context", "3"])["topic"]["parent"].is_null());
+    t.ok(&["move", "3", "--parent", "2"]);
+    t.ok(&["retire", "2"]);
+    assert_eq!(t.ok(&["context", "4"])["topic"]["area"], "Design");
+    t.ok(&["area", "remove", "1"]);
+    let result = t.ok(&["context", "4"]);
+    assert!(result["topic"]["area"].is_null());
+    assert_eq!(result["topic"]["parent"], 3);
+    t.ok(&["move", "4", "--ungrouped"]);
+    assert!(t.ok(&["context", "4"])["topic"]["parent"].is_null());
+    assert_eq!(t.ok(&["area", "list"])[0]["name"], "Core");
+}

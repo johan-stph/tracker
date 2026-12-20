@@ -1,4 +1,5 @@
 //! Workspace-scoped operations shared by the CLI and stdio server.
+mod areas;
 mod db;
 mod inbox;
 use anyhow::{Context, Result, bail, ensure};
@@ -91,7 +92,7 @@ impl Store {
                 &[],
             )?;
             // Additive extension: existing v1 clients can still open the store.
-            for stmt in include_str!("inbox.sql")
+            for stmt in concat!(include_str!("inbox.sql"), "\n", include_str!("areas.sql"))
                 .split(';')
                 .filter(|s| !s.trim().is_empty())
             {
@@ -199,7 +200,8 @@ impl Session<'_> {
             let w = &[self.workspace];
             Ok(json!({
                 "workspace": self.workspace,
-                "topics": self.db().query("select * from topic where workspace=? order by updated_at desc,id desc", w)?,
+                "areas": self.areas()?,
+                "topics": self.db().query("select * from located_topic where workspace=? order by updated_at desc,id desc", w)?,
                 "items": self.db().query("select * from item where workspace=? and retired_at is null order by id desc", w)?,
                 "pending": self.pending("")?,
                 "deleted": self.db().query("select * from item where workspace=? and retired_at is not null order by retired_at desc,id desc", w)?,
@@ -261,14 +263,14 @@ impl Session<'_> {
     }
 
     pub fn list(&self, all: bool) -> Result<Value> {
-        Ok(json!(self.db().query("select id,title,parent,updated_at,retired_at from topic where workspace=? and (retired_at is null or ?='yes') order by updated_at desc,id desc",&[self.workspace,if all{"yes"}else{"no"}])?))
+        Ok(json!(self.db().query("select id,title,parent,area_id,area,updated_at,retired_at from located_topic where workspace=? and (retired_at is null or ?='yes') order by updated_at desc,id desc",&[self.workspace,if all{"yes"}else{"no"}])?))
     }
     pub fn search(&self, q: &str, global: bool) -> Result<Value> {
         ensure!(!q.trim().is_empty(), "empty search");
-        Ok(json!(self.db().query("select distinct t.workspace,t.id,t.title,t.retired_at from topic t
+        Ok(json!(self.db().query("select distinct t.workspace,t.id,t.title,t.retired_at,t.parent,t.area_id,t.area from located_topic t
  left join item i on i.workspace=t.workspace and i.topic=t.id and i.retired_at is null
  where (t.workspace=?1 or ?2='yes') and
- (instr(lower(t.title||char(10)||t.handover),lower(?3))>0 or instr(lower(i.value||char(10)||i.annotation),lower(?3))>0)
+ (instr(lower(t.title||char(10)||t.handover||char(10)||coalesce(t.area,'')),lower(?3))>0 or instr(lower(i.value||char(10)||i.annotation),lower(?3))>0)
  order by t.workspace,t.id",&[self.workspace,if global{"yes"}else{"no"},ticket_key(q)])?))
     }
     pub fn matches(&self, pointer: &str) -> Result<Vec<Value>> {
@@ -307,7 +309,7 @@ impl Session<'_> {
     fn topic(&self, id: &str) -> Result<Value> {
         id.parse::<u64>().context("expected numeric topic ID")?;
         self.db().one(
-            "select * from topic where workspace=? and id=?",
+            "select * from located_topic where workspace=? and id=?",
             &[self.workspace, id],
         )
     }

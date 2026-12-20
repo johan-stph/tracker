@@ -1,5 +1,17 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
+
+struct TopicDrag: Codable, Transferable {
+  let workspace: String
+  let id: Int
+  static var transferRepresentation: some TransferRepresentation {
+    CodableRepresentation(
+      contentType: UTType(exportedAs: "local.tracker.desktop.topic", conformingTo: .data)
+    )
+    .visibility(.ownProcess)
+  }
+}
 
 let accent = Color(red: 0.32, green: 0.29, blue: 0.81)
 let ink = Color(red: 0.115, green: 0.12, blue: 0.165)
@@ -200,6 +212,7 @@ struct Panel: View {
     data = result
     if lastWorkspace != name { lastWorkspace = name }
     if changed {
+      folded = Set(UserDefaults.standard.stringArray(forKey: "topicOutline.\(name)") ?? [])
       query = ""
       filter = 0
       archived = false
@@ -288,6 +301,7 @@ struct Panel: View {
     }
   }
   func showTopic(_ id: Int) {
+    reveal(id)
     query = ""
     filter = topics.first(where: { $0.id == id })?.retired == true ? 1 : 0
     select(id)
@@ -319,22 +333,222 @@ struct Panel: View {
   @State var editingItem: Entry?
   @FocusState var searching: Bool
   var topic: Topic { topics.first { $0.id == selected } ?? Topic.empty }
+  @State var folded: Set<String> = []
+  @State var areaDraft = 0
+  @State var parentDraft = 0
+  @State var moving: Topic?
+  @State var dropTarget: String?
+  var areas: [Area] { data?.areas ?? [] }
+  var outline: TopicOutline {
+    TopicOutline(
+      topics: filter == 2 ? [] : topics, areas: areas, retired: filter == 1, query: query,
+      folded: folded)
+  }
   var visible: [Topic] {
-    scoped.filter { t in
-      guard matchesStatus(t, filter) else { return false }
-      guard !query.isEmpty else { return true }
-      let fields =
-        [t.title, t.handover, "#\(t.id)"] + t.entries.flatMap { [$0.kind, $0.value, $0.caption] }
-      return fields.contains { $0.localizedCaseInsensitiveContains(query) }
+    query.isEmpty ? topics.filter { matchesStatus($0, filter) } : outline.matches
+  }
+  var foldKey: String { "topicOutline.\(workspace)" }
+  func saveFolds(_ updated: Set<String>) {
+    folded = updated
+    UserDefaults.standard.set(Array(updated), forKey: foldKey)
+  }
+  func toggleFold(_ key: String) {
+    saveFolds(folded.symmetricDifference([key]))
+  }
+  func ancestors(of t: Topic) -> [Topic] {
+    var path: [Topic] = []
+    var current = t
+    while let id = current.parent, let parent = topics.first(where: { $0.id == id }) {
+      path.append(parent)
+      current = parent
+    }
+    return path.reversed()
+  }
+  func reveal(_ id: Int) {
+    guard let t = topics.first(where: { $0.id == id }) else { return }
+    let keys = ["a\(t.area_id ?? 0)"] + ancestors(of: t).map { "t\($0.id)" }
+    saveFolds(folded.subtracting(keys))
+  }
+  func newTopic(area: Int, parent: Int = 0) {
+    present("New topic")
+    areaDraft = area
+    parentDraft = parent
+  }
+  func move(_ t: Topic) {
+    present("Move topic", t.title)
+    moving = t
+    areaDraft = t.area_id ?? 0
+    parentDraft = t.parent ?? 0
+  }
+  func place(_ id: Int, area: Int, parent: Int) {
+    commit([
+      "move", String(id), parent == 0 ? "" : String(parent),
+      parent != 0 || area == 0 ? "" : String(area),
+    ]) { _ in
+      showTopic(id)
+    }
+  }
+  func drop(_ values: [TopicDrag], area: Int, parent: Int = 0) -> Bool {
+    guard !busy, sheet.isEmpty, let item = values.first, item.workspace == workspace,
+      item.id != parent, topics.contains(where: { $0.id == item.id })
+    else { return false }
+    place(item.id, area: area, parent: parent)
+    return true
+  }
+  func disclosure(_ key: String, name: String) -> some View {
+    let closed = query.isEmpty && folded.contains(key)
+    return Button {
+      toggleFold(key)
+    } label: {
+      Image(systemName: closed ? "chevron.right" : "chevron.down")
+        .font(.system(size: 10, weight: .semibold)).foregroundStyle(muted)
+        .frame(width: 18, height: 24).contentShape(Rectangle())
+    }.disabled(!query.isEmpty).accessibilityLabel((closed ? "Expand " : "Collapse ") + name)
+  }
+  func areaHeader(_ group: TopicGroup) -> some View {
+    let area = group.area
+    let key = "a\(area.id)"
+    return HStack(spacing: 6) {
+      disclosure(key, name: area.name)
+      Button {
+        toggleFold(key)
+      } label: {
+        HStack(spacing: 7) {
+          Image(systemName: area.id == 0 ? "tray" : "folder.fill")
+            .foregroundStyle(area.id == 0 ? muted : accent.opacity(0.8))
+          Text(area.name).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+          Text(String(group.count)).font(.caption).monospacedDigit().foregroundStyle(muted)
+          Spacer(minLength: 0)
+        }.contentShape(Rectangle())
+      }.disabled(!query.isEmpty).help(area.name)
+      Button {
+        newTopic(area: area.id)
+      } label: {
+        icon("plus").frame(height: 26)
+      }.help("New topic in " + area.name).accessibilityLabel("New topic in " + area.name)
+      if area.id != 0 {
+        Menu {
+          Button("Rename area…") {
+            present("Rename area", area.name)
+            areaDraft = area.id
+          }
+          Button("Remove area…") {
+            present("Remove area", area.name)
+            areaDraft = area.id
+          }
+        } label: {
+          icon("ellipsis")
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+      }
+    }.padding(.horizontal, 6).frame(height: 32)
+      .background(dropTarget == key ? accent.opacity(0.12) : .clear, in: .rect(cornerRadius: 8))
+      .contentShape(Rectangle())
+      .dropDestination(for: TopicDrag.self) { items, _ in
+        drop(items, area: area.id)
+      } isTargeted: {
+        dropTarget = $0 ? key : nil
+      }
+  }
+  func topicRow(_ row: TopicGroup.Row) -> some View {
+    let t = row.topic
+    let key = "t\(t.id)"
+    let active = selected == t.id
+    return HStack(spacing: 4) {
+      if row.hasChildren {
+        disclosure(key, name: t.title)
+      } else {
+        Circle().fill(active ? accent : muted.opacity(0.45)).frame(width: 5, height: 5).frame(
+          width: 18)
+      }
+      Button {
+        if !query.isEmpty && !visible.contains(where: { $0.id == t.id }) {
+          showTopic(t.id)
+        } else {
+          select(t.id)
+        }
+      } label: {
+        HStack(spacing: 6) {
+          Text(t.title).font(.system(size: 13, weight: active ? .semibold : .regular))
+            .lineLimit(2).multilineTextAlignment(.leading).foregroundStyle(active ? accent : ink)
+          Spacer(minLength: 0)
+          Text("#\(t.id)").font(.system(size: 11)).monospacedDigit().foregroundStyle(muted)
+        }.padding(.vertical, 8).frame(minHeight: 33).contentShape(Rectangle())
+      }.help("\(t.title) · Updated \(t.age)")
+    }.padding(.leading, 4).padding(.trailing, 9)
+      .background(
+        active ? accent.opacity(0.08) : hover == key ? ink.opacity(0.04) : .clear,
+        in: .rect(cornerRadius: 8)
+      )
+      .onHover { hover = $0 ? key : "" }
+      .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(dropTarget == key ? accent : .clear))
+      .contentShape(Rectangle())
+      .contextMenu {
+        Button("New subtopic…") { newTopic(area: t.area_id ?? 0, parent: t.id) }
+        Button("Move topic…") { move(t) }
+      }
+      .draggable(TopicDrag(workspace: workspace, id: t.id)) {
+        Text(t.title).padding(10).background(.regularMaterial, in: .rect(cornerRadius: 8))
+      }
+      .dropDestination(for: TopicDrag.self) { items, _ in
+        drop(items, area: 0, parent: t.id)
+      } isTargeted: {
+        dropTarget = $0 ? key : nil
+      }
+      .padding(.leading, CGFloat(min(row.depth, 5)) * 14)
+      .overlay(alignment: .leading) {
+        if row.depth > 0 {
+          Rectangle().fill(ink.opacity(0.13)).frame(width: 1).padding(
+            .leading, CGFloat(min(row.depth, 5)) * 14 - 2)
+        }
+      }.padding(.leading, 9)
+  }
+  var topicList: some View {
+    let groups = outline.groups
+    return ScrollViewReader { reader in
+      ScrollView {
+        LazyVStack(spacing: 1) {
+          ForEach(groups) { group in
+            areaHeader(group).padding(.top, 6)
+            ForEach(group.rows) { row in topicRow(row).id(row.id) }
+          }
+          if groups.isEmpty { Text("No matching topics").foregroundStyle(muted).padding() }
+        }.padding(.horizontal, 10).padding(.bottom, 12)
+      }.onChange(of: selected, initial: true) { _, id in reader.scrollTo(id) }
+    }
+  }
+  var locationPicker: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      Picker(
+        "Area",
+        selection: Binding(
+          get: { areaDraft },
+          set: {
+            areaDraft = $0
+            parentDraft = 0
+          })
+      ) {
+        ForEach(areas + [.uncategorized]) { area in Text(area.name).tag(area.id) }
+      }
+      Picker("Parent", selection: $parentDraft) {
+        Text("Top level").tag(0)
+        ForEach(
+          topics.filter { t in
+            (t.area_id ?? 0) == areaDraft && (!t.retired || t.id == parentDraft)
+              && t.id != moving?.id && !ancestors(of: t).contains { $0.id == moving?.id }
+          }
+        ) { t in Text("#\(t.id)  \(t.title)").tag(t.id) }
+      }
     }
   }
   func select(_ id: Int) {
     selected = id
     tab = 0
-
   }
   func present(_ name: String, _ text: String = "") {
     subject = ""
+    moving = nil
+    areaDraft = 0
+    parentDraft = 0
     if name == "Start session" {
       assistant = defaultAssistant
       terminal = defaultTerminal
@@ -383,10 +597,10 @@ struct Panel: View {
       }
       return
     }
-    guard let i = visible.firstIndex(where: { $0.id == selected }),
-      visible.indices.contains(i + delta)
-    else { return }
-    select(visible[i + delta].id)
+    let rows = outline.navigable
+    guard !rows.isEmpty else { return }
+    let from = rows.firstIndex { $0.id == selected } ?? (delta > 0 ? -1 : rows.count)
+    if rows.indices.contains(from + delta) { select(rows[from + delta].id) }
   }
   func focusSearch() {
     collapsed = false
@@ -575,39 +789,17 @@ struct Panel: View {
       if filter == 2 {
         inboxList
       } else {
-        HStack {
-          small("TOPICS")
-          Spacer()
-          small("\(visible.count)")
-        }.padding(.horizontal, 21).padding(.vertical, 8)
-        ScrollViewReader { reader in
-          ScrollView {
-            VStack(spacing: 3) {
-              ForEach(visible) { t in
-                Button {
-                  select(t.id)
-                } label: {
-                  VStack(alignment: .leading, spacing: 7) {
-                    Text(t.title).font(
-                      .system(size: 14, weight: selected == t.id ? .semibold : .regular)
-                    ).foregroundStyle(ink)
-                    HStack(spacing: 8) {
-                      Text("#\(t.id)").monospacedDigit()
-                      Text(t.age)
-                      Spacer()
-                    }.font(.system(size: 12)).foregroundStyle(muted)
-                  }.padding(12).modifier(SelectionSurface(selected: selected == t.id))
-                }
-              }
-              if visible.isEmpty { Text("No matching topics").foregroundStyle(muted).padding() }
-            }.padding(.horizontal, 10)
-          }.onChange(of: selected) { _, id in reader.scrollTo(id) }
-        }
+        topicList
       }
       Divider()
       HStack {
-        icon("cylinder")
-        Text("Local database").font(.caption).foregroundStyle(muted)
+        Button {
+          present("New area")
+        } label: {
+          Label("New area", systemImage: "folder.badge.plus").font(
+            .system(size: 13, weight: .medium)
+          ).foregroundStyle(accent)
+        }
         Spacer()
         Button {
           reload()
@@ -724,14 +916,21 @@ struct Panel: View {
   var detail: some View {
     VStack(spacing: 0) {
       HStack(spacing: 9) {
-        Text(workspace.capitalized).fontWeight(.medium)
-        icon("chevron.right").font(.caption)
-        Text("Topic #\(selected)")
+        let path =
+          [workspace.capitalized, topic.area ?? "Uncategorized"] + ancestors(of: topic).map(\.title)
+          + ["#\(selected)"]
+        Text(path.joined(separator: "  ›  ")).fontWeight(.medium).lineLimit(1).truncationMode(
+          .middle
+        )
+        .help((path + [topic.title]).joined(separator: " › "))
         Spacer()
         if !topic.retired {
           startButton
         }
         Menu {
+          Button("New subtopic…") { newTopic(area: topic.area_id ?? 0, parent: selected) }
+          Button("Move topic…") { move(topic) }
+          Divider()
           Button("Rename topic") { present("Rename topic", topic.title) }
           Button(topic.retired ? "Restore topic" : "Retire topic") {
             let id = selected
@@ -1022,7 +1221,19 @@ struct Panel: View {
       guard Self.nameError(name, spaces: spaces) == nil else { return }
       commit(["createWorkspace", name], load: name) { _ in collapsed = false }
     case "New topic":
-      commit(["create", value]) { result in if let id = result.id { showTopic(id) } }
+      commit([
+        "create", value, parentDraft == 0 ? "" : String(parentDraft),
+        parentDraft != 0 || areaDraft == 0 ? "" : String(areaDraft),
+      ]) { result in if let id = result.id { showTopic(id) } }
+    case "New area", "Rename area":
+      commit(["area", areaDraft == 0 ? "" : String(areaDraft), value]) { _ in
+        if filter == 2 { filter = 0 }
+        collapsed = false
+        query = ""
+      }
+    case "Remove area": commit(["removeArea", String(areaDraft)])
+    case "Move topic":
+      if let t = moving { place(t.id, area: areaDraft, parent: parentDraft) }
     case "Rename topic": commit(["rename", String(selected), value])
     case "Edit handover": commit(["handover", String(selected), String(topic.revision), value])
     case "Edit context":
@@ -1219,8 +1430,18 @@ struct Panel: View {
             ? "Choose a name like design-team." : issue ?? "Create “\(workspaceName)”."
         )
         .foregroundStyle(workspaceName.isEmpty || issue == nil ? muted : amber)
+      } else if sheet == "Remove area" {
+        Text(
+          "Remove “" + draft
+            + "”? Its topics will move to Uncategorized. Subtopics will stay with their parents.")
+      } else if sheet == "Move topic" {
+        Text(draft).fontWeight(.medium)
+        locationPicker
+      } else if sheet == "New area" || sheet == "Rename area" {
+        TextField("Area name", text: $draft).textFieldStyle(.roundedBorder)
       } else if sheet == "New topic" || sheet == "Promote to topic" {
         TextField("Topic title", text: $draft).textFieldStyle(.roundedBorder)
+        if sheet == "New topic" { locationPicker }
       } else {
         TextField("Enter text", text: $draft, axis: .vertical)
           .lineLimit(1...8).textFieldStyle(.roundedBorder)
@@ -1228,11 +1449,16 @@ struct Panel: View {
       HStack {
         Spacer()
         Button("Cancel") { sheet = "" }.keyboardShortcut(.cancelAction)
-        Button(sheet == "New workspace" ? "Create workspace" : "Save") { save() }
-          .keyboardShortcut(.defaultAction)
-          .disabled(
-            workspaceName.isEmpty
-              || (sheet == "New workspace" && Self.nameError(workspaceName, spaces: spaces) != nil))
+        Button(
+          sheet == "Remove area"
+            ? "Remove area"
+            : sheet == "Move topic"
+              ? "Move" : sheet == "New workspace" ? "Create workspace" : "Save"
+        ) { save() }
+        .keyboardShortcut(.defaultAction)
+        .disabled(
+          workspaceName.isEmpty
+            || (sheet == "New workspace" && Self.nameError(workspaceName, spaces: spaces) != nil))
       }
     }.padding(26).frame(width: 460)
   }
@@ -1275,7 +1501,9 @@ struct Panel: View {
         }
       }
       .onChange(of: visible.map(\.id)) { _, _ in
-        if !visible.contains(where: { $0.id == selected }) { select(visible.first?.id ?? 0) }
+        if !visible.contains(where: { $0.id == selected }) {
+          select(outline.navigable.first?.id ?? visible.first?.id ?? 0)
+        }
       }
       .disabled(busy)
       .onAppear {

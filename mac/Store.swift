@@ -51,11 +51,85 @@ struct HandoverVersion: Decodable, Identifiable {
   let handover, replaced_at: String
   var id: Int { revision }
 }
+struct Area: Identifiable, Decodable {
+  let id: Int
+  let name: String
+  static let uncategorized = Area(id: 0, name: "Uncategorized")
+}
+
+struct TopicGroup: Identifiable {
+  struct Row: Identifiable {
+    let topic: Topic
+    let depth: Int
+    let hasChildren: Bool
+    var id: Int { topic.id }
+  }
+  let area: Area
+  let count: Int
+  let rows: [Row]
+  var id: Int { area.id }
+}
+
+struct TopicOutline {
+  let groups: [TopicGroup]
+  let matches: [Topic]
+  var navigable: [Topic] {
+    let ids = Set(matches.map(\.id))
+    return groups.flatMap { $0.rows.map(\.topic) }.filter { ids.contains($0.id) }
+  }
+
+  init(topics: [Topic], areas: [Area], retired: Bool, query: String, folded: Set<String>) {
+    let candidates = topics.filter { $0.retired == retired }
+    let byID = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, $0) })
+    let search = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    let matching = candidates.filter { t in
+      if search.isEmpty { return true }
+      let fields =
+        [t.title, t.handover, "#\(t.id)", t.area ?? Area.uncategorized.name]
+        + t.entries.flatMap { [$0.kind, $0.value, $0.caption] }
+      return fields.contains { $0.localizedCaseInsensitiveContains(search) }
+    }
+    matches = matching
+    var included = Set(matching.map(\.id))
+    // Preserve the path to each hit. Opposite-status parents never hide their children.
+    for t in matching {
+      var cursor = t
+      while let id = cursor.parent, let parent = byID[id], included.insert(id).inserted {
+        cursor = parent
+      }
+    }
+    let branches = Dictionary(grouping: candidates.filter { included.contains($0.id) }) {
+      $0.parent.flatMap { byID[$0] }?.id ?? 0
+    }
+    let roots = Dictionary(grouping: branches[0] ?? []) { $0.area_id ?? 0 }
+    let counts = Dictionary(grouping: matching) { $0.area_id ?? 0 }
+    let collapsed = search.isEmpty ? folded : []
+    groups = (areas + [.uncategorized]).compactMap { area in
+      let count = counts[area.id]?.count ?? 0
+      if !search.isEmpty && count == 0 { return nil }
+      var rows = [TopicGroup.Row]()
+      if !collapsed.contains("a\(area.id)") {
+        var stack = (roots[area.id] ?? []).reversed().map { ($0, 0) }
+        while let (topic, depth) = stack.popLast() {
+          let children = branches[topic.id] ?? []
+          rows.append(.init(topic: topic, depth: depth, hasChildren: !children.isEmpty))
+          if !collapsed.contains("t\(topic.id)") {
+            stack.append(contentsOf: children.reversed().map { ($0, depth + 1) })
+          }
+        }
+      }
+      return TopicGroup(area: area, count: count, rows: rows)
+    }
+  }
+}
+
 struct Topic: Identifiable, Decodable {
   static let empty = Topic(
-    id: 0, parent: nil, title: "", handover: "", updated_at: "", revision: 0, retired_at: nil)
+    id: 0, parent: nil, area_id: nil, area: nil, title: "", handover: "", updated_at: "",
+    revision: 0, retired_at: nil)
   let id: Int
-  let parent: Int?
+  let parent, area_id: Int?
+  let area: String?
   let title, handover, updated_at: String
   let revision: Int
   let retired_at: String?
@@ -65,7 +139,9 @@ struct Topic: Identifiable, Decodable {
   var deleted: [Entry] = []
   var handovers: [HandoverVersion] = []
   var related: [Int: String] = [:]
-  enum CodingKeys: CodingKey { case id, parent, title, handover, updated_at, revision, retired_at }
+  enum CodingKeys: CodingKey {
+    case id, parent, area_id, area, title, handover, updated_at, revision, retired_at
+  }
 }
 struct Snapshot: Decodable {
   struct Edge: Decodable {
@@ -73,6 +149,7 @@ struct Snapshot: Decodable {
     let kind: String
   }
   let workspace: String
+  let areas: [Area]
   let topics: [Topic]
   let items, deleted, inbox, archived: [Record]
   let handovers: [HandoverVersion]
@@ -81,12 +158,14 @@ struct Snapshot: Decodable {
 
 struct WorkspaceData {
   let name: String
+  let areas: [Area]
   let topics: [Topic]
   let shared, deletedShared: [Entry]
   let captures: [Capture]
 
   init(_ data: Snapshot) {
     name = data.workspace
+    areas = data.areas
     captures =
       data.inbox.map { Capture(entry: Entry($0), archived: false) }
       + data.archived.map { Capture(entry: Entry($0), archived: true) }

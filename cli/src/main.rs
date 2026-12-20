@@ -80,7 +80,7 @@ fn run() -> Result<()> {
             return Ok(());
         }
         ["completions", shell] => {
-            let words = "skill workspace inbox snapshot rename handover list track create search show context add edit-item restore-item retire-item link retire restore findings propose pending approve reject start backup completions";
+            let words = "skill workspace area move inbox snapshot rename handover list track create search show context add edit-item restore-item retire-item link retire restore findings propose pending approve reject start backup completions";
             match *shell {
                 "bash" => println!("complete -W '{words}' tracker"),
                 "zsh" => println!("compdef '_arguments \"1:command:({words})\"' tracker"),
@@ -99,6 +99,18 @@ fn run() -> Result<()> {
         _ => {
             let s = store.session(&w)?;
             match &a[..] {
+                ["area", "list"] => s.areas()?,
+                ["area", "create", name] => s.save_area("", name)?,
+                ["area", "rename", id, name] if !id.is_empty() => s.save_area(id, name)?,
+                ["area", "remove", id] => s.remove_area(id)?,
+                ["move", id, "--parent", parent] if !parent.is_empty() => {
+                    s.move_topic(id, parent, "")?
+                }
+                ["move", id, "--area", area] if !area.is_empty() => s.move_topic(id, "", area)?,
+                ["move", id, "--ungrouped"] => s.move_topic(id, "", "")?,
+                ["create", title, "--area", area] if !area.is_empty() => {
+                    s.create_in(title, "", area)?
+                }
                 ["snapshot"] => s.snapshot()?,
                 ["rename", id, title] => s.rename(id, title)?,
                 ["handover", id, revision, value] => s.edit_handover(id, revision, value)?,
@@ -130,7 +142,7 @@ fn run() -> Result<()> {
                 ["search", q] | ["search", q, "--all-workspaces"] => s.search(q, a.len() == 3)?,
                 ["track", p] | ["track", p, _] => s.track(p, a.get(2).unwrap_or(p))?,
                 ["create", title] | ["create", title, "--parent", _] => {
-                    s.create(title, a.get(3).unwrap_or(&""))?
+                    s.create_in(title, a.get(3).unwrap_or(&""), "")?
                 }
                 ["show" | "context", id] | ["show" | "context", id, "--history"] => {
                     s.context(id, a.len() == 3)?
