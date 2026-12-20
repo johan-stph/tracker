@@ -587,7 +587,8 @@ struct Panel: View {
   var rail: some View {
     VStack(spacing: 14) {
       Button {
-        withAnimation(.snappy(duration: 0.24)) { collapsed.toggle() }
+        searching = false
+        collapsed.toggle()
       } label: {
         Image(systemName: "sidebar.left").font(.system(size: 17)).frame(width: 38, height: 38)
       }.keyboardShortcut("s", modifiers: [.control, .command]).help("Toggle sidebar  ⌃⌘S")
@@ -1617,11 +1618,17 @@ struct Panel: View {
     HStack(spacing: 0) {
       // Only the workspace rail needs clearance for the window controls.
       rail
-      if !collapsed {
-        sidebar.ignoresSafeArea(.container, edges: .top)
-          .transition(.move(edge: .leading).combined(with: .opacity))
-        Divider().ignoresSafeArea(.container, edges: .top)
+      // Keep the fixed-width sidebar mounted so its scroll position survives toggles.
+      HStack(spacing: 0) {
+        sidebar
+        Divider()
       }
+      .frame(width: collapsed ? 0 : nil, alignment: .leading)
+      .clipped()
+      .ignoresSafeArea(.container, edges: .top)
+      .disabled(collapsed)
+      .allowsHitTesting(!collapsed)
+      .accessibilityHidden(collapsed)
       mainContent.ignoresSafeArea(.container, edges: .top)
     }.foregroundStyle(ink).buttonStyle(.plain).tint(accent).background(.white)
       .frame(minWidth: collapsed ? 730 : 980, minHeight: 610)
