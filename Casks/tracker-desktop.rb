@@ -1,6 +1,6 @@
 cask "tracker-desktop" do
-  version "0.4.0"
-  sha256 "4b0dd8ff3803b6b771db1ac3fd9c601df171fd6d63a2f1718b568933be01e563"
+  version "0.5.0"
+  sha256 "6ab988358d2e5532d342e80d080d7c698e30ff87d19e2a413953bd8ef1931d21"
 
   url "https://github.com/johan-stph/tracker/releases/download/v#{version}/tracker-desktop-#{version}-aarch64-apple-darwin.zip"
   name "Tracker"
