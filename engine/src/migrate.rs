@@ -1,7 +1,7 @@
 use crate::{Db, new_id};
 use anyhow::{Result, ensure};
 
-fn batch(db: &Db, sql: &str) -> Result<()> {
+pub(super) fn batch(db: &Db, sql: &str) -> Result<()> {
     for stmt in sql.split(';').filter(|s| !s.trim().is_empty()) {
         db.query(stmt, &[])?;
     }

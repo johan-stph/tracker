@@ -23,7 +23,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 PLIST
 swiftc -parse-as-library -module-cache-path "$PWD/target/swift-cache" mac/Icon.swift -o target/tracker-icon
 target/tracker-icon "$app/Contents/Resources/Tracker.icns"
-swiftc -parse-as-library -module-cache-path "$PWD/target/swift-cache" -O -import-objc-header mac/bridge/Tracker.h -L target/release -ltracker_desktop -lsqlite3 mac/Store.swift mac/Tracker.swift -o "$app/Contents/MacOS/Tracker"
+swiftc -parse-as-library -module-cache-path "$PWD/target/swift-cache" -O -import-objc-header mac/bridge/Tracker.h -L target/release -ltracker_desktop -lsqlite3 mac/Store.swift mac/Intake.swift mac/Tracker.swift -o "$app/Contents/MacOS/Tracker"
 codesign --force --sign - "$app/Contents/Helpers/tracker"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"

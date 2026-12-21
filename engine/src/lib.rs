@@ -2,6 +2,7 @@
 mod areas;
 mod db;
 mod inbox;
+mod intake;
 mod migrate;
 mod sessions;
 fn new_id() -> String {
@@ -65,13 +66,14 @@ impl Store {
             }
         }
         let s = Self { db, root };
-        s.transaction(
-            || match s.db.one("pragma user_version", &[])?["user_version"].as_i64() {
+        s.transaction(|| {
+            match s.db.one("pragma user_version", &[])?["user_version"].as_i64() {
                 Some(version @ (0 | 1)) => migrate::install(&s.db, version),
                 Some(2) => Ok(()),
                 _ => bail!("unsupported schema version"),
-            },
-        )?;
+            }?;
+            migrate::batch(&s.db, include_str!("intake.sql"))
+        })?;
         Ok(s)
     }
     fn transaction<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
@@ -328,6 +330,7 @@ impl Session<'_> {
             }
             out["connections"]=json!(self.db().query("select t.id,t.title,case when e.source=?2 or e.kind='related' then e.kind else 'blocks' end as kind from edge e join topic t on t.id=case when e.source=?2 then e.target else e.source end where e.workspace=?1 and (e.source=?2 or e.target=?2)",&[self.workspace,id])?);
         }
+        out["people"] = self.people(id)?;
         Ok(out)
     }
     pub fn pending(&self, id: &str) -> Result<Value> {
