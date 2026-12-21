@@ -10,12 +10,22 @@ fn dispatch(store: &Store, workspace: &str, request: &str) -> Result<Value> {
     let args: Vec<String> = serde_json::from_str(request)?;
     let fields = args.iter().map(String::as_str).collect::<Vec<_>>();
     match fields.as_slice() {
+        ["acceptNewWorkspace", name, id, title, summary] => {
+            return store.accept_new_workspace(name, id, title, summary);
+        }
+        ["intake"] => return store.intake(),
+        ["receive", value, subject, scopes] => return store.receive(value, subject, scopes),
+        ["suggest", id, value, error] => return store.suggest(id, value, error),
+        ["dismiss", id, state] => return store.dismiss(id, *state == "restore"),
+        ["person", raw] => return store.save_person(raw),
         ["spaces"] => return store.workspaces(),
         ["createWorkspace", name] => return store.create_workspace(name),
         _ => {}
     }
     let s = store.session(workspace)?;
     match fields.as_slice() {
+        ["routing"] => s.routing(),
+        ["accept", id, target, title, area, summary] => s.accept(id, target, title, area, summary),
         ["snapshot"] => s.snapshot(),
         ["area", id, name, parent] => s.save_area(id, name, Some(parent)),
         ["removeArea", id] => s.remove_area(id),

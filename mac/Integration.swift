@@ -286,8 +286,66 @@ struct Integration {
       resumed.waitUntilExit()
       precondition(resumed.terminationStatus == 0 && !fm.fileExists(atPath: restart.path))
     }
+    try await testIntake(store)
     print(
       "Desktop integration passed, including folder defaults and simulated Codex and Claude launches and resumes."
     )
+  }
+
+  static func testIntake(_ store: TrackerStore) async throws {
+    let w = "tracker"
+    let original = "Sample Outlook paste\n  body  "
+    let receipt = try await store.change("", ["receive", original, "", try encoded([w])])
+    let message = try await store.intake().messages.first!
+    precondition(message.id == receipt.id && message.original == original)
+    let initial = try await store.intake()
+    let blank = await Review.draft(message, initial)
+    precondition(blank.workspace.isEmpty && blank.newWorkspace == nil)
+    let routes = try await store.routing(message.allowed)
+    let result = try Analyzer.run(message, routing: routes)
+    try await store.change("", ["suggest", message.id, try encoded(result), ""])
+    let pending = try await store.intake().messages.first!
+    precondition(pending.proposal?.title == "Proposal" && pending.topic == nil)
+    try await store.change("", ["dismiss", message.id, "archive"])
+    do {
+      try await store.change(w, ["accept", message.id, "", "Wrong", "", "No"])
+      preconditionFailure("Accepted an archived capture")
+    } catch {}
+    try await store.change("", ["dismiss", message.id, "restore"])
+    let filed = try await store.change(
+      w, ["accept", message.id, "", result.title, "", result.summary])
+    let snapshot = try await store.load(w)[w]!
+    precondition(!snapshot.topics.contains { $0.title == "Wrong" })
+    let target = snapshot.topics.first { $0.id == filed.topic?.id }!
+    precondition(target.entries.map(\.value) == [result.summary])
+    var person = Person(name: "Alex", emails: "alex@example.com", greeting: "Dear Alex")
+    person.links = [Relationship(person: person.id, workspace: w, topic: target.id, role: "Lead")]
+    try await store.change("", ["person", try encoded(person)])
+    let data = try await store.intake()
+    precondition(
+      data.messages.first?.original == original && data.messages.first?.topic == target.id)
+    precondition(data.person(person.id).links == person.links)
+    let scoped = try await store.routing([w, "other"])
+    precondition(scoped[0].contains(person.emails) && !scoped[1].contains(person.emails))
+    try await store.change("", ["receive", "Unrelated orchestra rehearsal", "", try encoded([w])])
+    let unrelated = try await store.intake().messages.first!
+    let suggestion = try Analyzer.run(unrelated, routing: routes)
+    try await store.change("", ["suggest", unrelated.id, try encoded(suggestion), ""])
+    let before = try await store.load(w)
+    precondition(!before.names.contains("orchestra"))
+    let inbox = try await store.intake()
+    let draft = await Review.draft(inbox.messages.first!, inbox)
+    precondition(draft.workspace.isEmpty && draft.newWorkspace == "orchestra")
+    do {
+      try await store.change(
+        w, ["acceptNewWorkspace", w, unrelated.id, draft.title, draft.summary])
+      preconditionFailure("Reused an existing workspace")
+    } catch {}
+    let created = try await store.change(
+      w, ["acceptNewWorkspace", "orchestra", unrelated.id, draft.title, draft.summary])
+    let after = try await store.load("orchestra", cache: before)
+    precondition(after["orchestra"]?.topics.first?.id == created.topic?.id && created.topic != nil)
+    let archive = try await store.intake()
+    precondition(archive.messages.first?.workspace == "orchestra")
   }
 }

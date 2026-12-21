@@ -44,6 +44,7 @@ struct Record: Decodable {
 struct Capture: Identifiable {
   let entry: Entry
   let archived: Bool
+  var message: Message? = nil
   var id: String { entry.id }
 }
 struct HandoverVersion: Decodable, Identifiable {
@@ -309,7 +310,8 @@ actor TrackerStore {
   func change(_ workspace: String, _ arguments: [String]) throws -> Receipt {
     let data = try connection().run(workspace, arguments)
     guard let action = arguments.first,
-      ["area", "create", "capture", "file", "promote"].contains(action)
+      ["receive", "acceptNewWorkspace", "accept", "area", "create", "capture", "file", "promote"]
+        .contains(action)
     else {
       return Receipt(id: nil, topic: nil, entry: nil)
     }
@@ -567,5 +569,15 @@ extension SessionTerminal {
       )
     }
     return data
+  }
+}
+
+extension TrackerStore {
+  func intake() throws -> IntakeData {
+    try JSONDecoder().decode(IntakeData.self, from: connection().run("", ["intake"]))
+  }
+
+  func routing(_ scopes: [String]) throws -> [String] {
+    try scopes.map { String(decoding: try connection().run($0, ["routing"]), as: UTF8.self) }
   }
 }

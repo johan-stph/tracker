@@ -14,8 +14,8 @@ open dist/Tracker.app
 You can copy the entire app to Applications. This local build is ad hoc signed.
 
 - **Settings** (⌘,) has a **Sessions** tab for choosing your default assistant (Codex or Claude Code) and terminal (Terminal, Ghostty or cmux). The **Shortcuts** tab lists keyboard commands. Install and sign in to the selected assistant CLI first. For cmux, start the app and allow CLI access from outside cmux.
-- **Start session** (⌘↩) opens the selected assistant in your project folder. Enter an optional objective and change the assistant or terminal for this session without affecting your defaults. Choose a folder for this session or use **Folder defaults** to save or clear a workspace or topic folder. Topic folders take precedence. Existing remembered workspace folders remain defaults. Inbox sessions use the workspace folder.
-- **Quick capture** (⇧⌘I) saves a note or pasted message link. **Inbox** (⌘I) lets you file, archive, or promote an item. Starting from the inbox creates the topic before launching the session. If launch fails after promotion, retry from that topic.
+- **Start session** (⌘↩) opens the selected assistant in your project folder. Enter an optional objective and change the assistant or terminal for this session without affecting your defaults. Choose a folder for this session or use **Folder defaults** to save or clear a workspace or topic folder. Topic folders take precedence. Existing remembered workspace folders remain defaults. Sessions started after review use the destination topic’s folder defaults.
+- **Quick capture** (⇧⌘I in Tracker or ⌃⇧⌘I from another app while Tracker is running) accepts a whole pasted thread. Press ⌘↩ to save. Open **Inbox** (⌘I) to review suggestions and **People** to edit contacts and relationships.
 - Use ⇧⌘N for a workspace, ⌘N for a topic, ⌘F for search, and ⌘/ for more shortcuts. The first visit loads a workspace on a background actor. Subsequent switches use an in-memory cache. Tracker watches SQLite’s write-ahead log and checks the connection’s data version on notifications and app activation. External commits invalidate cached workspaces and refresh the current view after any open editor closes. ⌘R forces a refresh.
 - Agent updates save immediately. Use the item menu to edit context or the trash button to delete it. Open **History** to restore deleted topic items, workspace defaults or previous handovers. Restoring a workspace default affects the whole workspace. Open Connections to link topics.
 - Run `./mac/test.sh` after building to exercise the linked engine, cache, external CLI writes and session command in an isolated database with simulated Codex and Claude Code executables. Run `cargo test --workspace --locked` for the Rust tests.
@@ -102,7 +102,17 @@ For command completion run `source <(tracker completions zsh)` after compinit, o
 
 ## Capture now, organize later
 
-Each workspace has an inbox. Save a stable message link and a short subject, or a note. Unfiled items stay out of topic context and workspace defaults. Tracker does not read or modify the mailbox.
+Desktop captures appear in a global inbox. Copy text from Outlook or another app and paste into Quick Capture. The shortcut does not inspect the clipboard. Tracker retains the original text locally, including after filing, in the searchable Archive. Avoid pasting secrets.
+
+**Search workspaces** starts with the active workspace and remembers the selection. Clear all workspaces to save locally without analysis. Otherwise, a background Codex CLI run receives the paste, subject, and selected workspaces’ area paths, active topic titles and IDs, references, and linked names, emails and roles. It uses Codex sign-in regardless of the interactive session default. The run is ephemeral and read-only. If it fails or is interrupted, retry from the inbox or file manually.
+
+When a capture is clearly unrelated to the searched workspaces, Codex can propose a new workspace with a name and reason. Uncertain matches stay unassigned even if only one workspace was searched. Choose **New workspace** manually or edit a suggestion, then confirm **Create workspace and file** to create the workspace and its first topic together. Use **Analyze again** to revisit an earlier suggestion with the original search scope.
+
+Review the destination, summary and next steps before accepting. A capture goes to one existing or new topic. Only the reviewed summary and next steps become a topic note. Archive informational items directly. **Accept and start session** opens session setup after filing.
+
+**People** stores names, comma-separated addresses, preferred languages, greetings and shared notes. Review suggested contacts separately or add them manually. Give each workspace, area or topic relationship its own role. Topic context includes contacts from that workspace, its ancestor areas and the topic itself. Details are shared across all scopes linked to that person. To link someone to a newly created topic, open the archived capture after filing or edit the relationship in People.
+
+The CLI continues to use workspace inboxes. These entries appear beside global captures when their workspace is selected. Save a stable message link and a short subject, or a note. Unfiled items stay out of topic context and workspace defaults. Tracker does not read or modify the mailbox.
 
 ```sh
 tracker -w work inbox add ref 'https://mail.example/message/42' 'Pilot roster' --json
